@@ -1,6 +1,6 @@
 name = "nm-retailer-munshi"
 main = "worker.js"
-compatibility_date = "2026-12-25"
+compatibility_date = "2026-07-21"
 workers_dev = true
 
 [vars]
@@ -10,4 +10,4 @@ ADMIN_EMAIL = "nmenterprisessteel@gmail.com"
 [[d1_databases]]
 binding = "DB"
 database_name = "nm-retailer-munshi"
-database_id = "REPLACE_WITH_D1_ID_FROM_DASHBOARD"
+database_id = "a8fd04d4-4ce5-4bc2-b8a7-561d3806feef"
