@@ -12,8 +12,11 @@ async function checkPw(pw,stored){if(!stored)return false;
  if(stored.includes('$')){const[salt,h]=stored.split('$');let x=salt+pw;for(let i=0;i<60000;i++)x=await sha(x);return x===h}
  return false}
 const randToken=(n=32)=>hex(crypto.getRandomValues(new Uint8Array(n)).buffer);
-const now=()=>new Date().toISOString(), today=()=>now().slice(0,10);
-const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff'}});
+const now=()=>new Date().toISOString();
+// Business date = India date (IST, no DST). UTC date bill ko subah 5:30 se
+// pehle kal ki date de deta tha.
+const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
+const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'}});
 const num=v=>{const n=parseFloat(v);return isFinite(n)?n:0};
 function gst(taxable,rate,inter){const tax=+(taxable*rate/100).toFixed(2);return inter?{cgst:0,sgst:0,igst:tax,total:+(taxable+tax).toFixed(2)}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0,total:+(taxable+tax).toFixed(2)}}
 function gstFromTotal(total,rate,inter){total=+Number(total||0).toFixed(2);const taxable=rate>0?+(total/(1+rate/100)).toFixed(2):total;const tax=+(total-taxable).toFixed(2);return{taxable,...(inter?{cgst:0,sgst:0,igst:tax}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0}),total}}
@@ -24,22 +27,28 @@ async function log(db,uid,a,d){try{await db.prepare('INSERT INTO munshi_activity
 // (= GOOGLE_CLIENT_ID var), expiry aur verified email check karke hi
 // session deta hai. Password Google ke paas rehta hai, NM ke paas nahi
 // aata. Setup: GOOGLE-LOGIN-SETUP.md. Client ID na ho to saaf 503.
-let __googleKeys=null,__googleKeysAt=0;
+let __googleKeys=null,__googleKeysAt=0,__googleForceAt=0;
 const b64urlBytes=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),c=>c.charCodeAt(0));
 const b64urlJson=s=>JSON.parse(new TextDecoder().decode(b64urlBytes(s)));
 async function googleKeys(force){
  if(!force&&__googleKeys&&Date.now()-__googleKeysAt<3600e3)return __googleKeys;
+ // Unknown-kid tokens se Google certs fetch flood nahi hoga: force
+ // refresh zyada se zyada har 5 minute me ek baar.
+ if(force&&__googleKeys&&Date.now()-__googleForceAt<300e3)return __googleKeys;
+ if(force)__googleForceAt=Date.now();
  const r=await fetch('https://www.googleapis.com/oauth2/v3/certs');
  if(!r.ok)throw new Error('google certs');
  __googleKeys=(await r.json()).keys||[];__googleKeysAt=Date.now();return __googleKeys}
 async function verifyGoogleCredential(credential,clientId){
- const parts=String(credential||'').split('.');
+ const cred=String(credential||'');if(cred.length>8192)throw new Error('bad token');
+ const parts=cred.split('.');
  if(parts.length!==3)throw new Error('bad token');
  const header=b64urlJson(parts[0]),claims=b64urlJson(parts[1]);
  if(header.alg!=='RS256'||!header.kid)throw new Error('bad header');
  if(!['accounts.google.com','https://accounts.google.com'].includes(claims.iss))throw new Error('bad issuer');
  if(claims.aud!==clientId)throw new Error('bad audience');
  if(!claims.exp||claims.exp*1000<=Date.now())throw new Error('expired');
+ if(claims.iat&&claims.iat*1000>Date.now()+300e3)throw new Error('not yet valid');
  if(!claims.sub||!claims.email)throw new Error('missing identity');
  if(!(claims.email_verified===true||claims.email_verified==='true'))throw new Error('email not verified');
  let jwk=(await googleKeys(false)).find(k=>k.kid===header.kid);
@@ -106,9 +115,25 @@ function ensureSchema(db){let pr=schemaReadyByDb.get(db);if(!pr){pr=(async()=>{a
  // phir email/admin purane accounts ko done mark karo. Sirf purane
  // Google-se-bane accounts (jinse firm details/consent kabhi manga hi nahi
  // gaya) onboarding screen dekhenge — baaki kisi ko tang nahi hoga.
- if(!cols.includes('onboarding_done')){await db.prepare("ALTER TABLE munshi_users ADD COLUMN onboarding_done INTEGER NOT NULL DEFAULT 0").run();await db.prepare("UPDATE munshi_users SET onboarding_done=1 WHERE google_sub IS NULL OR google_sub=''").run()}const pcols=await tableCols(db,'munshi_plan_requests');for(const[c,def]of[['method',"TEXT DEFAULT 'upi_utr'"],['amount','INTEGER DEFAULT 0'],['razorpay_order_id',"TEXT DEFAULT ''"],['razorpay_payment_id',"TEXT DEFAULT ''"],['paid_at',"TEXT DEFAULT ''"]])if(!pcols.includes(c))await db.prepare(`ALTER TABLE munshi_plan_requests ADD COLUMN ${c} ${def}`).run();for(const q of["CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_users_google_sub ON munshi_users(google_sub) WHERE google_sub IS NOT NULL AND google_sub<>''","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_plan_req_rzp_order ON munshi_plan_requests(razorpay_order_id) WHERE razorpay_order_id IS NOT NULL AND razorpay_order_id<>''","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_plan_req_rzp_payment ON munshi_plan_requests(razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL AND razorpay_payment_id<>''"])try{await db.prepare(q).run()}catch(e){}})().catch(e=>{schemaReadyByDb.delete(db);throw e});schemaReadyByDb.set(db,pr)}return pr}
-const adminSeededDbs=new WeakSet();async function seedAdmin(env){if(adminSeededDbs.has(env.DB))return;adminSeededDbs.add(env.DB);try{if(!env.ADMIN_EMAIL||!env.ADMIN_PASSWORD)return;const ae=normEmail(env.ADMIN_EMAIL);const u=await env.DB.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(ae).first();if(!u)await env.DB.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(ae,await hashPw(env.ADMIN_PASSWORD),'nm_admin','NM Enterprises',now()).run()}catch(e){console.error('seedAdmin',e&&e.message)}}
-const bodyJson=async req=>{try{return await req.json()}catch{return{}}}
+ if(!cols.includes('onboarding_done')){await db.prepare("ALTER TABLE munshi_users ADD COLUMN onboarding_done INTEGER NOT NULL DEFAULT 0").run();await db.prepare("UPDATE munshi_users SET onboarding_done=1 WHERE google_sub IS NULL OR google_sub=''").run()}const pcols=await tableCols(db,'munshi_plan_requests');for(const[c,def]of[['method',"TEXT DEFAULT 'upi_utr'"],['amount','INTEGER DEFAULT 0'],['razorpay_order_id',"TEXT DEFAULT ''"],['razorpay_payment_id',"TEXT DEFAULT ''"],['paid_at',"TEXT DEFAULT ''"]])if(!pcols.includes(c))await db.prepare(`ALTER TABLE munshi_plan_requests ADD COLUMN ${c} ${def}`).run();for(const q of["CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_users_google_sub ON munshi_users(google_sub) WHERE google_sub IS NOT NULL AND google_sub<>''","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_plan_req_rzp_order ON munshi_plan_requests(razorpay_order_id) WHERE razorpay_order_id IS NOT NULL AND razorpay_order_id<>''","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_plan_req_rzp_payment ON munshi_plan_requests(razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL AND razorpay_payment_id<>''","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_plan_req_utr ON munshi_plan_requests(upper(utr)) WHERE method='upi_utr' AND utr<>'' AND status IN ('pending','approved')","CREATE UNIQUE INDEX IF NOT EXISTS idx_munshi_ledger_derived ON munshi_inventory_ledger(user_id,ref_type,ref_id) WHERE ref_type IN ('purchase','sale')","CREATE INDEX IF NOT EXISTS idx_munshi_sessions_user ON munshi_sessions(user_id)","CREATE INDEX IF NOT EXISTS idx_munshi_purchases_user_date ON munshi_purchases(user_id,date)","CREATE INDEX IF NOT EXISTS idx_munshi_sales_user_date ON munshi_sales(user_id,date)","CREATE INDEX IF NOT EXISTS idx_munshi_expenses_user_date ON munshi_expenses(user_id,date)","CREATE INDEX IF NOT EXISTS idx_munshi_plan_req_user ON munshi_plan_requests(user_id,status)","CREATE INDEX IF NOT EXISTS idx_munshi_support_user ON munshi_support(user_id,id)"])try{await db.prepare(q).run()}catch(e){}})().catch(e=>{schemaReadyByDb.delete(db);throw e});schemaReadyByDb.set(db,pr)}return pr}
+const adminSeededDbs=new WeakSet();const adminPwSeen=new WeakMap();
+async function seedAdmin(env){try{
+ if(!env.ADMIN_EMAIL||!env.ADMIN_PASSWORD)return;const ae=normEmail(env.ADMIN_EMAIL);
+ const seenKey=await sha(ae+'|'+env.ADMIN_PASSWORD);
+ if(adminSeededDbs.has(env.DB)&&adminPwSeen.get(env.DB)===seenKey)return;adminSeededDbs.add(env.DB);
+ const u=await env.DB.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(ae).first();
+ if(!u){await env.DB.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(ae,await hashPw(env.ADMIN_PASSWORD),'nm_admin','NM Enterprises',now()).run();return}
+ if(u.role!=='nm_admin'){console.error('seedAdmin: ADMIN_EMAIL pehle se retailer account hai, promote nahi kiya');return}
+ // Password rotation: env me naya ADMIN_PASSWORD aaye to purana hash
+ // badlo aur purane admin session band karo (pehle rotation kaam hi
+ // nahi karta tha, purana password chalta rehta tha).
+ adminPwSeen.set(env.DB,seenKey);
+ if(!await checkPw(env.ADMIN_PASSWORD,u.password_hash)){
+  await env.DB.prepare('UPDATE munshi_users SET password_hash=? WHERE id=?').bind(await hashPw(env.ADMIN_PASSWORD),u.id).run();
+  await env.DB.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
+  await log(env.DB,u.id,'admin_password_rotated','')}
+ }catch(e){adminSeededDbs.delete(env.DB);console.error('seedAdmin',e&&e.message)}}
+const bodyJson=async req=>{try{const t=await req.text();if(t.length>2600000)throw Object.assign(new Error('Request is too large'),{status:413});const v=JSON.parse(t||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch(e){if(e&&e.status)throw e;return{}}}
 async function auth(req,env){const t=(req.headers.get('Authorization')||'').replace('Bearer ','');if(!t)return null;return await env.DB.prepare('SELECT u.* FROM munshi_sessions s JOIN munshi_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(t),now()).first()}
 async function session(env,uid){const t=randToken();await env.DB.prepare('INSERT INTO munshi_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').bind(await sha(t),uid,new Date(Date.now()+30*864e5).toISOString(),now()).run();return t}
 const normEmail=e=>String(e||'').trim().toLowerCase();
@@ -166,7 +191,14 @@ async function activatePaidOrder(db,order,paymentId,source,uid){
 //    cost_known=0 so the dashboard can warn instead of faking profit.
 const LEDGER_MANUAL=['opening','sales_return','purchase_return','damage','adjustment'];
 const r2=n=>+Number(n||0).toFixed(2);
+const ledgerLocks=new Map();
 async function recomputeLedger(db,uid){
+ // Ek user ke parallel recompute ek ke baad ek (same isolate); derived
+ // unique index dusre isolate ke race me duplicate rokta hai.
+ const prev=ledgerLocks.get(uid)||Promise.resolve();let release;
+ const mine=new Promise(r=>release=r);ledgerLocks.set(uid,prev.then(()=>mine));
+ await prev;try{return await recomputeLedgerInner(db,uid)}finally{release();if(ledgerLocks.get(uid)===mine)ledgerLocks.delete(uid)}}
+async function recomputeLedgerInner(db,uid){
  const [pur,sal,man]=await Promise.all([
   db.prepare('SELECT id,model,qty,taxable,date,created_at FROM munshi_purchases WHERE user_id=?').bind(uid).all(),
   db.prepare('SELECT id,model,qty,taxable,date,created_at FROM munshi_sales WHERE user_id=?').bind(uid).all(),
@@ -195,9 +227,10 @@ async function recomputeLedger(db,uid){
   if(e.ref_type==='manual')manualUpd.push({id:e.ref_id,...row});
   else derived.push({model:e.model,type:e.type,qty_delta:qd,date:e.date,ref_type:e.ref_type,ref_id:e.ref_id,...row});
  }
- await db.prepare("DELETE FROM munshi_inventory_ledger WHERE user_id=? AND ref_type IN ('purchase','sale')").bind(uid).run();
- for(const d of derived)await db.prepare('INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,unit_cost,value_delta,ref_type,ref_id,date,cost_known,balance_qty,balance_value,seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(uid,d.model,d.type,d.qty_delta,d.unit_cost,d.value_delta,d.ref_type,d.ref_id,d.date,d.cost_known,d.balance_qty,d.balance_value,d.seq,now()).run();
- for(const d of manualUpd)await db.prepare('UPDATE munshi_inventory_ledger SET unit_cost=?,value_delta=?,cost_known=?,balance_qty=?,balance_value=?,seq=? WHERE id=? AND user_id=?').bind(d.unit_cost,d.value_delta,d.cost_known,d.balance_qty,d.balance_value,d.seq,d.id,uid).run();
+ const stmts=[db.prepare("DELETE FROM munshi_inventory_ledger WHERE user_id=? AND ref_type IN ('purchase','sale')").bind(uid)];
+ for(const d of derived)stmts.push(db.prepare('INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,unit_cost,value_delta,ref_type,ref_id,date,cost_known,balance_qty,balance_value,seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(uid,d.model,d.type,d.qty_delta,d.unit_cost,d.value_delta,d.ref_type,d.ref_id,d.date,d.cost_known,d.balance_qty,d.balance_value,d.seq,now()));
+ for(const d of manualUpd)stmts.push(db.prepare('UPDATE munshi_inventory_ledger SET unit_cost=?,value_delta=?,cost_known=?,balance_qty=?,balance_value=?,seq=? WHERE id=? AND user_id=?').bind(d.unit_cost,d.value_delta,d.cost_known,d.balance_qty,d.balance_value,d.seq,d.id,uid));
+ if(typeof db.batch==='function')await db.batch(stmts);else for(const st of stmts)await st.run();
  return derived.length+manualUpd.length;
 }
 // Self-healing backfill: if derived ledger rows do not match the purchase/
@@ -213,6 +246,13 @@ const badGstRate=v=>{const n=num(v);return n<0||n>100};
 // Sirf asli raster photo data-URL store hota hai; script/svg/html string photo
 // banke store nahi ho sakti (stored-XSS band). Galat photo = khaali, bill banta hai.
 const safePhoto=v=>{const x=String(v||'');return /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(x)?x.slice(0,1500000):''};
+// Field saaf + cap: huge/galat-type string DB/dashboard me nahi ghusegi.
+const str=(v,max=120)=>String(v===undefined||v===null?'':v).trim().slice(0,max);
+const validDate=v=>{const d=str(v,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return null;const t=new Date(d+'T00:00:00Z');return !isNaN(t)&&t.toISOString().slice(0,10)===d?d:null};
+const gstinOk=v=>!v||/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v);
+// Halka per-isolate rate limit (register/support/scan/order spam ke liye).
+const rateHits=new Map();
+const rateLimited=(k,max,windowMs)=>{const t=Date.now();let e=rateHits.get(k);if(!e||t-e.at>=windowMs){e={n:0,at:t};rateHits.set(k,e)}e.n++;if(rateHits.size>5000)rateHits.clear();return e.n>max};
 // Login/PIN guess rate-limit (in-memory per isolate, aiUseCv jaisa pattern):
 // 10 galat try / 15 minute ke baad 429. Sahi login par counter saaf.
 const guessFails=new Map();
@@ -235,12 +275,26 @@ function onboardingDetails(b){
  else if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin))error='GSTIN format looks wrong. Check it, or leave it blank.';
  return{firm_name,phone,address,gstin,error}}
 async function api(req,env,url){
- const db=env.DB,p=url.pathname;await ensureSchema(db);await seedAdmin(env);
- if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Enter your password first'},400);if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);const r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',String(b.firm_name||'').trim().slice(0,120),now()).run();const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
- if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Enter your password first'},400);if(guessBlocked('login:'+b.email))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail('login:'+b.email);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk('login:'+b.email);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
+ const db=env.DB,p=url.pathname;
+ if(Number(req.headers.get('content-length')||0)>2600000)return J({error:'Request is too large'},413);
+ await ensureSchema(db);await seedAdmin(env);
+ if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);
+  const ip=req.headers.get('cf-connecting-ip');if(ip&&rateLimited('register:'+ip,20,3600e3))return J({error:'Too many accounts from this connection. Try again later.'},429);
+  if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);
+  if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);
+  if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);
+  if(b.password.length>128)return J({error:'Password is too long (maximum 128 characters)'},400);
+  if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);
+  let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now()).run()}
+  catch(e){return J({error:'Account already exists. Please login.'},409)}
+  const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
+ if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);if(guessBlocked('login:'+b.email))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail('login:'+b.email);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk('login:'+b.email);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
  // Google login: client_id public hai (secret nahi). GOOGLE_CLIENT_ID
  // var set na ho to button honest-disabled + yahan saaf 503. NM admin
  // Google se kabhi andar nahi aayega.
+ if(p==='/api/auth/logout'&&req.method==='POST'){const t=(req.headers.get('Authorization')||'').replace('Bearer ','');
+  if(t)await db.prepare('DELETE FROM munshi_sessions WHERE token_hash=?').bind(await sha(t)).run();
+  return J({ok:true})}
  if(p==='/api/auth/google/config'&&req.method==='GET')return J({ok:true,provider:'google',enabled:Boolean(env.GOOGLE_CLIENT_ID),client_id:env.GOOGLE_CLIENT_ID||null});
  if(p==='/api/auth/google'&&req.method==='POST'){
   if(!env.GOOGLE_CLIENT_ID)return J({error:'Google login is not connected yet. Please use email and password.'},503);
@@ -270,20 +324,25 @@ async function api(req,env,url){
   if(!u){
    // Unusable random password hash: Google-only account, password login
    // kabhi match nahi karega (checkPw ko pbkdf2: format chahiye).
-   const r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,phone,address,gstin,google_sub,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)')
-    .bind(email,'google:'+randToken(),'retailer',det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),now()).run();
+   let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,phone,address,gstin,google_sub,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)')
+    .bind(email,'google:'+randToken(),'retailer',det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),now()).run()}
+   catch(e){return J({error:'Google login failed. Please try again.'},409)}
    u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();
    isNew=true;await log(db,u.id,'google_register',email);
   }else if(needsSetup){
    // Adhoora purana Google account: details ab save, phir session.
-   await db.prepare('UPDATE munshi_users SET firm_name=?,phone=?,address=?,gstin=?,google_sub=?,consent_at=?,onboarding_done=1 WHERE id=?')
-    .bind(det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),u.id).run();
+   // Email-password account pehle kisi aur ne bana rakha ho sakta hai
+   // (email verify nahi hota): Google link par purana password band +
+   // purane session band, warna squatter password se andar rehta.
+   await db.prepare('UPDATE munshi_users SET firm_name=?,phone=?,address=?,gstin=?,google_sub=?,consent_at=?,onboarding_done=1,password_hash=? WHERE id=?')
+    .bind(det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),'google:'+randToken(),u.id).run();
+   await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
    u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(u.id).first();
    await log(db,u.id,'google_onboarding_done',email);
   }else if(!u.google_sub){
    // Pehli baar Google link existing password account se (Google ne email
    // verify kiya hai): link karo aur purane saare session band karo.
-   await db.prepare('UPDATE munshi_users SET google_sub=? WHERE id=?').bind(claims.sub,u.id).run();
+   await db.prepare('UPDATE munshi_users SET google_sub=?,password_hash=? WHERE id=?').bind(claims.sub,'google:'+randToken(),u.id).run();
    await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
    u.google_sub=claims.sub;await log(db,u.id,'google_linked',email);
   }else await log(db,u.id,'google_login','');
@@ -313,25 +372,38 @@ async function api(req,env,url){
   return J({ok:true,duplicate:!done})}
  const u=await auth(req,env);if(!u)return J({error:'Login required'},401);
  if(p.startsWith('/api/admin/')){if(u.role!=='nm_admin'){await log(db,u.id,'admin_denied',p);return J({error:'Forbidden'},403)}
-   if(p==='/api/admin/overview'){const users=(await db.prepare('SELECT id,email,role,firm_name,phone,plan,plan_expires_at,plan_cycle,created_at FROM munshi_users ORDER BY id DESC').all()).results;users.forEach(x=>x.plan=planOf(x));const plan_requests=(await db.prepare("SELECT r.*,u.email,u.firm_name FROM munshi_plan_requests r JOIN munshi_users u ON u.id=r.user_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100").all()).results;
+   if(p==='/api/admin/overview'&&req.method==='GET'){const users=(await db.prepare('SELECT id,email,role,firm_name,phone,plan,plan_expires_at,plan_cycle,created_at FROM munshi_users ORDER BY id DESC').all()).results;users.forEach(x=>x.plan=planOf(x));const plan_requests=(await db.prepare("SELECT r.*,u.email,u.firm_name FROM munshi_plan_requests r JOIN munshi_users u ON u.id=r.user_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100").all()).results;
     const stats={};for(const t of['munshi_purchases','munshi_sales','munshi_expenses']){const rows=(await db.prepare(`SELECT user_id,COUNT(*) c FROM ${t} GROUP BY user_id`).all()).results;rows.forEach(r=>{(stats[r.user_id]=stats[r.user_id]||{})[t]=r.c})}
     const support=(await db.prepare("SELECT s.*,u.email,u.firm_name FROM munshi_support s JOIN munshi_users u ON u.id=s.user_id ORDER BY CASE WHEN s.status='open' THEN 0 ELSE 1 END,s.id DESC LIMIT 100").all()).results;
     const activity=(await db.prepare('SELECT a.action,a.detail,a.created_at,u.email FROM munshi_activity_log a LEFT JOIN munshi_users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30').all()).results;
     return J({users,retailers:users.filter(x=>x.role==='retailer').length,stats,support,activity,plan_requests,open_support:support.filter(x=>x.status==='open').length})}
-   const pm=p.match(/^\/api\/admin\/users\/(\d+)\/plan$/);if(pm&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan])return J({error:'Choose a correct plan'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const months=plan==='free'?0:(cycle==='yearly'?12:Math.max(1,Math.min(24,parseInt(b.months)||1)));const exp=months?new Date(Date.now()+months*30*864e5).toISOString():'';const r=await db.prepare('UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=?').bind(plan,exp,plan==='free'?'':cycle,+pm[1]).run();await log(db,u.id,'plan_change','user '+pm[1]+' -> '+plan+' '+cycle);return J({ok:true,changed:r.meta&&r.meta.changes,plan,plan_expires_at:exp})}
-   const prm=p.match(/^\/api\/admin\/plan-requests\/(\d+)\/(approve|reject)$/);if(prm&&req.method==='POST'){const rq=await db.prepare('SELECT * FROM munshi_plan_requests WHERE id=?').bind(+prm[1]).first();if(!rq)return J({error:'Request not found'},404);if(rq.status!=='pending')return J({error:'This request is already '+rq.status+'. Plan not changed again.'},409);if(prm[2]==='approve'){const months=rq.cycle==='yearly'?12:1;const exp=new Date(Date.now()+months*30*864e5).toISOString();await db.prepare('UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=?').bind(rq.plan,exp,rq.cycle,rq.user_id).run()}await db.prepare('UPDATE munshi_plan_requests SET status=?,decided_at=? WHERE id=?').bind(prm[2]==='approve'?'approved':'rejected',now(),+prm[1]).run();await log(db,u.id,'plan_request_'+prm[2],'request '+prm[1]);return J({ok:true,status:prm[2]==='approve'?'approved':'rejected'})}
-   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);if(!b.reply)return J({error:'Write the reply first'},400);const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(b.reply,now(),+sm[1]).run();await log(db,u.id,'support_reply','ticket '+sm[1]);return J({ok:true,changed:r.meta&&r.meta.changes})}
+   const pm=p.match(/^\/api\/admin\/users\/(\d+)\/plan$/);if(pm&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan])return J({error:'Choose a correct plan'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const months=plan==='free'?0:(cycle==='yearly'?12:Math.max(1,Math.min(24,parseInt(b.months)||1)));const exp=months?new Date(Date.now()+months*30*864e5).toISOString():'';const r=await db.prepare("UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=? AND role='retailer'").bind(plan,exp,plan==='free'?'':cycle,+pm[1]).run();if(!r.meta||!r.meta.changes)return J({error:'Retailer not found'},404);await log(db,u.id,'plan_change','user '+pm[1]+' -> '+plan+' '+cycle);return J({ok:true,changed:r.meta.changes,plan,plan_expires_at:exp})}
+   const prm=p.match(/^\/api\/admin\/plan-requests\/(\d+)\/(approve|reject)$/);if(prm&&req.method==='POST'){
+    const rq=await db.prepare('SELECT * FROM munshi_plan_requests WHERE id=?').bind(+prm[1]).first();if(!rq)return J({error:'Request not found'},404);
+    // Atomic claim: approve+reject race me sirf pehla jeetega, plan
+    // rejected request par activate nahi hoga.
+    const claim=await db.prepare('UPDATE munshi_plan_requests SET status=?,decided_at=? WHERE id=? AND status=?').bind(prm[2]==='approve'?'approved':'rejected',now(),+prm[1],'pending').run();
+    if(!claim.meta||!claim.meta.changes)return J({error:'This request is already decided. Plan not changed again.'},409);
+    if(prm[2]==='approve'){const months=rq.cycle==='yearly'?12:1;const exp=new Date(Date.now()+months*30*864e5).toISOString();await db.prepare('UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=?').bind(rq.plan,exp,rq.cycle,rq.user_id).run()}
+    await log(db,u.id,'plan_request_'+prm[2],'request '+prm[1]);return J({ok:true,status:prm[2]==='approve'?'approved':'rejected'})}
+   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);if(!str(b.reply,2000))return J({error:'Write the reply first'},400);const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(str(b.reply,2000),now(),+sm[1]).run();if(!r.meta||!r.meta.changes)return J({error:'Ticket not found'},404);await log(db,u.id,'support_reply','ticket '+sm[1]);return J({ok:true,changed:r.meta&&r.meta.changes})}
    return J({error:'Not found'},404)}
 
- if(p==='/api/plans')return J({plans:PLANS,current:planOf(u),plan_expires_at:u.plan_expires_at||'',razorpay_enabled:rzpEnabled(env),manual_upi:true,note:(rzpEnabled(env)?'Pay online securely (Razorpay) and your plan starts after our server verifies the payment. Or pay by UPI UTR and NM Enterprises approves, usually within 24 hours.':'Online payment is not connected yet. Pay by UPI and NM Enterprises approves your plan, usually within 24 hours.')+' Free keeps working until then. Automatic WhatsApp is set up by the NM team and is not live yet.'});
- if(p==='/api/plan/request'&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan]||plan==='free')return J({error:'Choose Basic, Pro or Premium'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const utr=String(b.utr||'').trim().slice(0,80);if(utr.length<6)return J({error:'Enter the UPI UTR/reference number of your payment first'},400);if(await db.prepare("SELECT id FROM munshi_plan_requests WHERE upper(utr)=? AND status IN ('pending','approved')").bind(utr.toUpperCase()).first())return J({error:'This UTR is already used for a plan request. One payment activates one plan only.'},409);const r=await db.prepare("INSERT INTO munshi_plan_requests(user_id,plan,cycle,utr,method,amount,created_at) VALUES(?,?,?,?,'upi_utr',?,?)").bind(u.id,plan,cycle,utr,PLANS[plan][cycle],now()).run();await log(db,u.id,'plan_request',plan+' '+cycle);return J({ok:true,request_id:r.meta.last_row_id,message:'Request sent. Pay by UPI; NM Enterprises will verify and activate your '+PLANS[plan].name+' plan, usually within 24 hours. Your Free plan keeps working until then.'})}
- if(p==='/api/payment-config')return J({ok:true,razorpay_enabled:rzpEnabled(env),razorpay_key_id:rzpEnabled(env)?env.RAZORPAY_KEY_ID:null,manual_upi:true});
+ if(p==='/api/plans'&&req.method==='GET')return J({plans:PLANS,current:planOf(u),plan_expires_at:u.plan_expires_at||'',razorpay_enabled:rzpEnabled(env),manual_upi:true,note:(rzpEnabled(env)?'Pay online securely (Razorpay) and your plan starts after our server verifies the payment. Or pay by UPI UTR and NM Enterprises approves, usually within 24 hours.':'Online payment is not connected yet. Pay by UPI and NM Enterprises approves your plan, usually within 24 hours.')+' Free keeps working until then. Automatic WhatsApp is set up by the NM team and is not live yet.'});
+ if(p==='/api/plan/request'&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan]||plan==='free')return J({error:'Choose Basic, Pro or Premium'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const utr=str(b.utr,80).toUpperCase();if(utr.length<6)return J({error:'Enter the UPI UTR/reference number of your payment first'},400);
+  if(rateLimited('planreq:'+u.id,10,3600e3))return J({error:'Too many plan requests. Wait a little and try again.'},429);
+  if(await db.prepare("SELECT id FROM munshi_plan_requests WHERE upper(utr)=? AND status IN ('pending','approved')").bind(utr).first())return J({error:'This UTR is already used for a plan request. One payment activates one plan only.'},409);
+  let r;try{r=await db.prepare("INSERT INTO munshi_plan_requests(user_id,plan,cycle,utr,method,amount,created_at) VALUES(?,?,?,?,'upi_utr',?,?)").bind(u.id,plan,cycle,utr,PLANS[plan][cycle],now()).run()}
+  catch(e){return J({error:'This UTR is already used for a plan request. One payment activates one plan only.'},409)}
+  await log(db,u.id,'plan_request',plan+' '+cycle);return J({ok:true,request_id:r.meta.last_row_id,message:'Request sent. Pay by UPI; NM Enterprises will verify and activate your '+PLANS[plan].name+' plan, usually within 24 hours. Your Free plan keeps working until then.'})}
+ if(p==='/api/payment-config'&&req.method==='GET')return J({ok:true,razorpay_enabled:rzpEnabled(env),razorpay_key_id:rzpEnabled(env)?env.RAZORPAY_KEY_ID:null,manual_upi:true});
  // Order create: amount HAMESHA server par PLANS se (paise); browser jo
  // amount bheje ignore hota hai. Key secret kabhi browser me nahi jata,
  // sirf public Key ID checkout ko milta hai.
  if(p==='/api/razorpay/order'&&req.method==='POST'){
   if(!rzpEnabled(env))return rzpOff();
   if(u.role==='nm_admin')return J({error:'NM admin account par plan payment nahi lagta. Retailer account se login karo.'},403);
+  if(rateLimited('rzporder:'+u.id,10,3600e3))return J({error:'Too many payment attempts. Wait a little and try again, or pay by UPI UTR below.',manual_upi:true},429);
   const b=await bodyJson(req);const plan=String(b.plan||'');const cycle=b.cycle==='yearly'?'yearly':'monthly';
   if(!PLANS[plan]||plan==='free')return J({error:'Choose Basic, Pro or Premium'},400);
   const amountRupees=PLANS[plan][cycle],amount=amountRupees*100; // paise
@@ -369,6 +441,7 @@ async function api(req,env,url){
   if(!env.AI||typeof env.AI.run!=='function')return J({ok:false,fallback:true,error:'Real AI is not connected yet'});
   const dayKey=u.id+':'+today();const used=aiUseCv.get(dayKey)||0;
   if(used>=40)return J({ok:false,fallback:true,error:'Daily AI limit reached'});
+  aiUseCv.set(dayKey,used+1); // pehle count: parallel request race band
   const month=today().slice(0,7);
   const [sal,pur,exp]=await Promise.all([db.prepare('SELECT customer,model,qty,total,received,taxable,date FROM munshi_sales WHERE user_id=?').bind(u.id).all(),db.prepare('SELECT manufacturer,model,qty,total,paid,date FROM munshi_purchases WHERE user_id=?').bind(u.id).all(),db.prepare('SELECT category,amount,date FROM munshi_expenses WHERE user_id=?').bind(u.id).all()]).then(a=>a.map(x=>x.results));
   await ensureLedger(db,u.id,pur.length,sal.length);
@@ -384,7 +457,6 @@ async function api(req,env,url){
   try{
    const r=await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fp8-fast',{messages:msgs,max_tokens:300});
    const txt=String((r&&r.response)||'').trim();if(!txt)throw new Error('empty');
-   aiUseCv.set(dayKey,used+1);
    let parsed;try{parsed=JSON.parse(txt.replace(/```json|```/g,''))}catch{parsed={reply:txt,action:null}}
    let action=null,confirm=false,actSummary='';
    const a=parsed.action;
@@ -393,23 +465,25 @@ async function api(req,env,url){
    else if(a&&a.kind==='payment'&&dues[a.customer]>0&&num(a.amount)>0&&num(a.amount)<=dues[a.customer]){
      const sale=sal.filter(x=>x.customer===a.customer&&x.total>x.received).sort((x,y)=>String(x.date).localeCompare(String(y.date)))[0];
      const saleRow=await db.prepare('SELECT id,total,received FROM munshi_sales WHERE user_id=? AND customer=? AND total>received ORDER BY date,id LIMIT 1').bind(u.id,a.customer).first();
-     if(saleRow){action={kind:'payment',customer:a.customer,amount:num(a.amount),saleId:saleRow.id,newReceived:Math.min(saleRow.total,saleRow.received+num(a.amount))};confirm=true;actSummary='Payment entry of ₹'+num(a.amount).toLocaleString('en-IN')+' from '+a.customer+' is ready. Tap Confirm to save.'}}
+     if(saleRow&&num(a.amount)<=r2(saleRow.total-saleRow.received)){action={kind:'payment',customer:a.customer,amount:num(a.amount),saleId:saleRow.id,newReceived:r2(saleRow.received+num(a.amount))};confirm=true;actSummary='Payment entry of ₹'+num(a.amount).toLocaleString('en-IN')+' from '+a.customer+' is ready. Tap Confirm to save.'}}
    else if(a&&a.kind==='bill'&&stock[a.model]!==undefined&&String(a.customer||'').trim().length>=2&&num(a.total)>0&&num(a.total)<=MAX_MONEY&&(num(a.qty)||1)<=10000){
-     action={kind:'bill',customer:String(a.customer).trim(),model:a.model,qty:Math.max(1,num(a.qty)||1),total:num(a.total),received:Math.min(num(a.received)||0,num(a.total))};confirm=true;
+     action={kind:'bill',customer:str(a.customer,120),model:a.model,qty:Math.min(10000,Math.max(1,num(a.qty)||1)),total:num(a.total),received:Math.min(Math.max(num(a.received)||0,0),num(a.total))};confirm=true;
      actSummary='Bill is ready: '+action.customer+' · '+a.model+' ×'+action.qty+' · Total ₹'+action.total.toLocaleString('en-IN')+'. Tap Confirm to save the bill.'}
    await log(db,u.id,'naiyer_ai_chat',action?action.kind:'question');
    return J({ok:true,ai:true,reply:String(parsed.reply||'').slice(0,2000),action,confirm,summary:actSummary});
-  }catch(e){return J({ok:false,fallback:true,error:'AI busy right now'})}}
- if(p==='/api/whatsapp-reminder'&&req.method==='POST'){if(!hasFeature(u,'whatsapp_reminder'))return lockResp('whatsapp_reminder');const b=await bodyJson(req);const n=String(b.phone||'').replace(/\D/g,'');const full=n.length===10?'91'+n:n;const msg=String(b.message||'').slice(0,1000);return J({ok:true,link:full.length>=11?'https://wa.me/'+full+'?text='+encodeURIComponent(msg):'https://api.whatsapp.com/send?text='+encodeURIComponent(msg)})}
- if(p==='/api/scan-bill'&&req.method==='POST'){const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/);if(!m)return J({error:'Choose a photo first (JPG/PNG photo only)'},400);if(img.length>2000000)return J({error:'Photo is too large. Take a smaller/clearer photo and try again.'},413);
+  }catch(e){aiUseCv.set(dayKey,Math.max(0,(aiUseCv.get(dayKey)||1)-1));return J({ok:false,fallback:true,error:'AI busy right now'})}}
+ if(p==='/api/whatsapp-reminder'&&req.method==='POST'){if(!hasFeature(u,'whatsapp_reminder'))return lockResp('whatsapp_reminder');const b=await bodyJson(req);const n=String(b.phone||'').replace(/\D/g,'').slice(0,15);const full=n.length===10?'91'+n:n;const msg=String(b.message||'').slice(0,1000);return J({ok:true,link:full.length>=11?'https://wa.me/'+full+'?text='+encodeURIComponent(msg):'https://api.whatsapp.com/send?text='+encodeURIComponent(msg)})}
+ if(p==='/api/scan-bill'&&req.method==='POST'){if(rateLimited('scan:'+u.id,30,86400e3))return J({ai:false,error:'Daily bill-scan limit reached. Please fill the details yourself today.'},429);const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/);if(!m)return J({error:'Choose a photo first (JPG/PNG photo only)'},400);if(img.length>2000000)return J({error:'Photo is too large. Take a smaller/clearer photo and try again.'},413);
   if(!env.AI_API_KEY)return J({ai:false,error:'AI scan is not connected yet. The photo will be saved; please check and fill the details yourself.'},200);
   const prompt='Extract this Indian GST bill as JSON only, no markdown: {"party_name":"","model":"","qty":0,"taxable":0,"gst_rate":0,"total":0,"paid":0,"hsn":"","bill_no":"","party_gstin":"","date":"YYYY-MM-DD"}. Unknown = empty/0. taxable = value before GST.';
   try{let txt='';
    if((env.AI_PROVIDER||'gemini')==='openai'){const r=await fetch((env.AI_BASE_URL||'https://api.openai.com/v1')+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.AI_API_KEY},body:JSON.stringify({model:env.AI_MODEL||'gpt-4o-mini',messages:[{role:'user',content:[{type:'text',text:prompt},{type:'image_url',image_url:{url:img}}]}],response_format:{type:'json_object'}})});const d=await r.json();if(!r.ok)throw new Error((d.error&&d.error.message)||('AI error '+r.status));txt=d.choices[0].message.content}
-   else{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+(env.AI_MODEL||'gemini-2.0-flash')+':generateContent?key='+encodeURIComponent(env.AI_API_KEY),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{parts:[{text:prompt},{inline_data:{mime_type:m[1],data:m[2]}}]}],generationConfig:{responseMimeType:'application/json'}})});const d=await r.json();if(!r.ok)throw new Error((d.error&&d.error.message)||('AI error '+r.status));txt=d.candidates[0].content.parts.map(x=>x.text||'').join('')}
-   const f=JSON.parse(txt.replace(/```json|```/g,''));await log(db,u.id,'ai_scan','');return J({ai:true,fields:f})}
-  catch(e){return J({ai:false,error:'AI scan fail: '+String(e.message||e).slice(0,140)+'. Please fill the details yourself.'},200)}}
- if(p==='/api/me')return J({user:pub(u)});
+   else{const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(env.AI_MODEL||'gemini-2.0-flash')+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':env.AI_API_KEY},body:JSON.stringify({contents:[{parts:[{text:prompt},{inline_data:{mime_type:m[1],data:m[2]}}]}],generationConfig:{responseMimeType:'application/json'}})});const d=await r.json();if(!r.ok)throw new Error((d.error&&d.error.message)||('AI error '+r.status));txt=d.candidates[0].content.parts.map(x=>x.text||'').join('')}
+   const rawF=JSON.parse(txt.replace(/```json|```/g,''));
+   const f={party_name:str(rawF.party_name,120),model:str(rawF.model,120),qty:Math.min(Math.max(num(rawF.qty),0),MAX_QTY),taxable:Math.min(Math.max(num(rawF.taxable),0),MAX_MONEY),gst_rate:Math.min(Math.max(num(rawF.gst_rate),0),100),total:Math.min(Math.max(num(rawF.total),0),MAX_MONEY),paid:Math.min(Math.max(num(rawF.paid),0),MAX_MONEY),hsn:str(rawF.hsn,20),bill_no:str(rawF.bill_no,60),party_gstin:str(rawF.party_gstin,15).toUpperCase(),date:validDate(rawF.date)||''};
+   await log(db,u.id,'ai_scan','');return J({ai:true,fields:f})}
+  catch(e){console.error('ai scan',e&&e.message);return J({ai:false,error:'AI scan could not read this photo. Please fill the details yourself.'},200)}}
+ if(p==='/api/me'&&req.method==='GET')return J({user:pub(u)});
  if(p==='/api/onboarding'&&req.method==='POST'){
   if(u.role!=='retailer')return J({error:'Only shop owner accounts need this step.'},403);
   const b=await bodyJson(req),det=onboardingDetails(b);
@@ -421,25 +495,84 @@ async function api(req,env,url){
   const u2=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(u.id).first();
   await log(db,u.id,'onboarding_done',det.firm_name);
   return J({ok:true,user:pub(u2)})}
- if(p==='/api/firm'&&req.method==='POST'){const b=await bodyJson(req);if(b.gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(b.gstin))return J({error:'GSTIN format looks wrong'},400);await db.prepare('UPDATE munshi_users SET firm_name=?,gstin=?,address=?,phone=?,ca_name=?,ca_whatsapp=? WHERE id=?').bind(b.firm_name||'',b.gstin||'',b.address||'',b.phone||'',b.ca_name||'',b.ca_whatsapp||'',u.id).run();return J({ok:true})}
- if(p==='/api/pin'&&req.method==='POST'){const b=await bodyJson(req);if(b.pin&&!/^\d{4,6}$/.test(b.pin))return J({error:'PIN must be 4-6 digits'},400);await db.prepare('UPDATE munshi_users SET pin_hash=? WHERE id=?').bind(b.pin?await hashPw(b.pin):'',u.id).run();await log(db,u.id,b.pin?'pin_set':'pin_removed','');return J({ok:true})}
+ if(p==='/api/firm'&&req.method==='POST'){const b=await bodyJson(req);const gstin=str(b.gstin,15).toUpperCase();
+  if(!gstinOk(gstin))return J({error:'GSTIN format looks wrong'},400);
+  const phone=str(b.phone,20),caWa=str(b.ca_whatsapp,20);
+  if(phone&&(phone.replace(/\D/g,'').length<10||phone.replace(/\D/g,'').length>15))return J({error:'Enter a correct phone number, or leave it blank.'},400);
+  await db.prepare('UPDATE munshi_users SET firm_name=?,gstin=?,address=?,phone=?,ca_name=?,ca_whatsapp=? WHERE id=?')
+   .bind(str(b.firm_name,120),gstin,str(b.address,300),phone,str(b.ca_name,120),caWa,u.id).run();return J({ok:true})}
+ if(p==='/api/pin'&&req.method==='POST'){const b=await bodyJson(req);
+  if(b.pin&&!/^\d{4,6}$/.test(String(b.pin)))return J({error:'PIN must be 4-6 digits'},400);
+  if(u.pin_hash){if(guessBlocked('pin:'+u.id))return J({error:'Too many wrong PIN tries. Wait 15 minutes.'},429);
+   if(!await checkPw(String(b.current_pin||''),u.pin_hash)){guessFail('pin:'+u.id);return J({error:'Enter your current PIN first to change or remove it.'},403)}guessOk('pin:'+u.id)}
+  await db.prepare('UPDATE munshi_users SET pin_hash=? WHERE id=?').bind(b.pin?await hashPw(String(b.pin)):'',u.id).run();
+  await log(db,u.id,b.pin?'pin_set':'pin_removed','');return J({ok:true})}
  if(p==='/api/pin/verify'&&req.method==='POST'){const b=await bodyJson(req);if(!u.pin_hash)return J({ok:true});if(guessBlocked('pin:'+u.id))return J({ok:false,error:'Too many wrong PIN tries. Wait 15 minutes.'},429);const pinOk=await checkPw(b.pin||'',u.pin_hash);if(pinOk)guessOk('pin:'+u.id);else guessFail('pin:'+u.id);return J({ok:pinOk})}
- if(p==='/api/manufacturers'){if(req.method==='POST'){const b=await bodyJson(req);if(!b.name)return J({error:'Name required'},400);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,phone,gstin,created_at) VALUES(?,?,?,?,?)').bind(u.id,b.name,b.phone||'',b.gstin||'',now()).run()}return J({manufacturers:(await db.prepare('SELECT * FROM munshi_manufacturers WHERE user_id=? ORDER BY name').bind(u.id).all()).results})}
- if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),safePhoto(b.bill_photo),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'purchase',b.manufacturer+' '+b.model)}return J({purchases:(await db.prepare('SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_purchases WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
- if(p==='/api/sales'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(badMoney(b.taxable,b.total_amount,b.received)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT INTO munshi_sales(user_id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),safePhoto(b.bill_photo),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'sale',b.customer+' '+b.model)}return J({sales:(await db.prepare('SELECT id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_sales WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
- if(p==='/api/expenses'){if(req.method==='POST'){const b=await bodyJson(req);if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);await db.prepare('INSERT INTO munshi_expenses(user_id,category,amount,payment_method,note,date,slip_photo,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(u.id,b.category,num(b.amount),b.payment_method||'Cash',b.note||'',b.date||today(),safePhoto(b.slip_photo),now()).run();await log(db,u.id,'expense',b.category)}return J({expenses:(await db.prepare('SELECT id,category,amount,payment_method,note,date,(slip_photo<>\'\') AS has_photo FROM munshi_expenses WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
+ if(p==='/api/manufacturers'){if(req.method==='POST'){const b=await bodyJson(req);if(!str(b.name,120))return J({error:'Name required'},400);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,phone,gstin,created_at) VALUES(?,?,?,?,?)').bind(u.id,str(b.name,120),str(b.phone,20),str(b.gstin,15).toUpperCase(),now()).run()}return J({manufacturers:(await db.prepare('SELECT * FROM munshi_manufacturers WHERE user_id=? ORDER BY name').bind(u.id).all()).results})}
+ if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);
+  const manufacturer=str(b.manufacturer,120),model=str(b.model,120),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
+  if(!manufacturer)return J({error:'Choose or write the manufacturer first'},400);
+  if(!model)return J({error:'Write the model first'},400);
+  if(qty===null)return J({error:'Quantity must be more than 0'},400);
+  if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
+  if(!gstinOk(partyGstin))return J({error:'Manufacturer GSTIN format looks wrong, or leave it blank'},400);
+  if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+  const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+  await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,manufacturer,now()).run();
+  await db.prepare('INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+   .bind(u.id,manufacturer,model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),str(b.hsn,20),str(b.bill_no,60),partyGstin,date,safePhoto(b.bill_photo),now()).run();
+  await recomputeLedger(db,u.id);await log(db,u.id,'purchase',manufacturer+' '+model)}
+  if(req.method!=='GET'&&req.method!=='POST')return J({error:'Not found'},404);
+  return J({purchases:(await db.prepare('SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_purchases WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
+ if(p==='/api/sales'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,1);
+  const customer=str(b.customer,120),model=str(b.model,120),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
+  if(!customer)return J({error:'Write the customer name first'},400);
+  if(!model)return J({error:'Write the model first'},400);
+  if(qty===null)return J({error:'Quantity must be more than 0'},400);
+  if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
+  if(!gstinOk(partyGstin))return J({error:'Customer GSTIN format looks wrong, or leave it blank'},400);
+  if(badMoney(b.taxable,b.total_amount,b.received)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+  const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+  await db.prepare('INSERT INTO munshi_sales(user_id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+   .bind(u.id,customer,str(b.phone,20),model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),str(b.payment_method,30)||'Cash',str(b.hsn,20),str(b.bill_no,60),partyGstin,date,safePhoto(b.bill_photo),now()).run();
+  await recomputeLedger(db,u.id);await log(db,u.id,'sale',customer+' '+model)}
+  if(req.method!=='GET'&&req.method!=='POST')return J({error:'Not found'},404);
+  return J({sales:(await db.prepare('SELECT id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_sales WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
+ if(p==='/api/expenses'){if(req.method==='POST'){const b=await bodyJson(req);
+  const category=str(b.category,60),date=b.date?validDate(b.date):today();
+  if(!category)return J({error:'Choose the expense type first'},400);
+  if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
+  if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);
+  await db.prepare('INSERT INTO munshi_expenses(user_id,category,amount,payment_method,note,date,slip_photo,created_at) VALUES(?,?,?,?,?,?,?,?)')
+   .bind(u.id,category,num(b.amount),str(b.payment_method,30)||'Cash',str(b.note,300),date,safePhoto(b.slip_photo),now()).run();
+  await log(db,u.id,'expense',category)}
+  if(req.method!=='GET'&&req.method!=='POST')return J({error:'Not found'},404);
+  return J({expenses:(await db.prepare('SELECT id,category,amount,payment_method,note,date,(slip_photo<>\'\') AS has_photo FROM munshi_expenses WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
  const cm=p.match(/^\/api\/(purchases|sales|expenses|manufacturers)\/(\d+)$/);
  if(cm&&(req.method==='PUT'||req.method==='DELETE')){const kind=cm[1],id=+cm[2],tbl='munshi_'+kind;
   const row=await db.prepare(`SELECT * FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();if(!row)return J({error:'Not found'},404);
   if(req.method==='DELETE'){await db.prepare(`DELETE FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).run();if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await log(db,u.id,'delete_'+kind.slice(0,-1),String(id));return J({ok:true,deleted:id})}
   const b=await bodyJson(req);
-  if(kind==='manufacturers'){if(!b.name)return J({error:'Name required'},400);await db.prepare('UPDATE munshi_manufacturers SET name=?,phone=?,gstin=? WHERE id=? AND user_id=?').bind(b.name,b.phone||'',b.gstin||'',id,u.id).run();if(b.name!==row.name)await db.prepare('UPDATE munshi_purchases SET manufacturer=? WHERE user_id=? AND manufacturer=?').bind(b.name,u.id,row.name).run()}
-  else if(kind==='purchases'){const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
-  else if(kind==='sales'){const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(badMoney(b.taxable,b.total_amount,b.received)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('UPDATE munshi_sales SET customer=?,phone=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,received=?,payment_method=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
-  else{if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);await db.prepare('UPDATE munshi_expenses SET category=?,amount=?,payment_method=?,note=?,date=? WHERE id=? AND user_id=?').bind(b.category,num(b.amount),b.payment_method||'Cash',b.note||'',b.date||row.date,id,u.id).run()}
+  if(kind==='manufacturers'){const name=str(b.name,120);if(!name)return J({error:'Name required'},400);await db.prepare('UPDATE munshi_manufacturers SET name=?,phone=?,gstin=? WHERE id=? AND user_id=?').bind(name,str(b.phone,20),str(b.gstin,15).toUpperCase(),id,u.id).run();if(name!==row.name)await db.prepare('UPDATE munshi_purchases SET manufacturer=? WHERE user_id=? AND manufacturer=?').bind(name,u.id,row.name).run()}
+  else if(kind==='purchases'){const qty=validQty(b,null);const manufacturer=str(b.manufacturer,120),model=str(b.model,120),date=b.date?validDate(b.date):row.date,partyGstin=str(b.party_gstin,15).toUpperCase();
+   if(!manufacturer)return J({error:'Choose or write the manufacturer first'},400);if(!model)return J({error:'Write the model first'},400);
+   if(qty===null)return J({error:'Quantity must be more than 0'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
+   if(!gstinOk(partyGstin))return J({error:'Manufacturer GSTIN format looks wrong, or leave it blank'},400);
+   if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+   const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+   await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,manufacturer,now()).run();
+   await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(manufacturer,model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),str(b.hsn,20),str(b.bill_no,60),partyGstin,date,id,u.id).run()}
+  else if(kind==='sales'){const qty=validQty(b,1);const customer=str(b.customer,120),model=str(b.model,120),date=b.date?validDate(b.date):row.date,partyGstin=str(b.party_gstin,15).toUpperCase();
+   if(!customer)return J({error:'Write the customer name first'},400);if(!model)return J({error:'Write the model first'},400);
+   if(qty===null)return J({error:'Quantity must be more than 0'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
+   if(!gstinOk(partyGstin))return J({error:'Customer GSTIN format looks wrong, or leave it blank'},400);
+   if(badMoney(b.taxable,b.total_amount,b.received)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+   const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+   await db.prepare('UPDATE munshi_sales SET customer=?,phone=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,received=?,payment_method=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(customer,str(b.phone,20),model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),str(b.payment_method,30)||'Cash',str(b.hsn,20),str(b.bill_no,60),partyGstin,date,id,u.id).run()}
+  else{const category=str(b.category,60),date=b.date?validDate(b.date):row.date;if(!category)return J({error:'Choose the expense type first'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);await db.prepare('UPDATE munshi_expenses SET category=?,amount=?,payment_method=?,note=?,date=? WHERE id=? AND user_id=?').bind(category,num(b.amount),str(b.payment_method,30)||'Cash',str(b.note,300),date,id,u.id).run()}
   if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await log(db,u.id,'edit_'+kind.slice(0,-1),String(id));return J({ok:true})}
- if(p==='/api/support'){if(req.method==='POST'){const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Write the message first'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
- if(p==='/api/bill-photo'){const t=url.searchParams.get('type'),id=+url.searchParams.get('id');const tbl=t==='sale'?'munshi_sales':t==='expense'?'munshi_expenses':'munshi_purchases',col=t==='expense'?'slip_photo':'bill_photo';const r=await db.prepare(`SELECT ${col} AS photo FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();return r?J({photo:r.photo}):J({error:'Not found'},404)}
+ if(p==='/api/support'){if(req.method==='POST'){if(rateLimited('support:'+u.id,20,3600e3))return J({error:'Too many messages. Wait a little and try again.'},429);const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Write the message first'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
+ if(p==='/api/bill-photo'&&req.method==='GET'){const t=url.searchParams.get('type'),id=+url.searchParams.get('id');const tbl=t==='sale'?'munshi_sales':t==='expense'?'munshi_expenses':'munshi_purchases',col=t==='expense'?'slip_photo':'bill_photo';const r=await db.prepare(`SELECT ${col} AS photo FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();return r?J({photo:r.photo}):J({error:'Not found'},404)}
   if(p==='/api/inventory-ledger'){
    const counts=await Promise.all([db.prepare('SELECT COUNT(*) c FROM munshi_purchases WHERE user_id=?').bind(u.id).first(),db.prepare('SELECT COUNT(*) c FROM munshi_sales WHERE user_id=?').bind(u.id).first()]);
    await ensureLedger(db,u.id,counts[0].c,counts[1].c);
@@ -453,16 +586,16 @@ async function api(req,env,url){
     if(Math.abs(q)>MAX_QTY)return J({error:'Quantity is too large'},400);if(hasCost&&badMoney(b.unit_cost))return J({error:'Unit cost cannot be negative or too large'},400);
     if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);
     if(type==='sales_return'&&(b.amount===undefined||b.amount===''||b.amount===null))return J({error:'Enter the customer return amount (without GST), otherwise profit will look higher than it is'},400);
-    const date=b.date||today();if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return J({error:'Keep the date format YYYY-MM-DD'},400);
+    const date=b.date?validDate(b.date):today();if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
     const qd=(type==='purchase_return'||type==='damage')?-Math.abs(q):(type==='adjustment'?q:Math.abs(q));
-    const ins=await db.prepare("INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,given_unit_cost,amount,ref_type,date,note,created_at) VALUES(?,?,?,?,?,?,'manual',?,?,?)").bind(u.id,String(b.model).trim(),type,qd,hasCost?num(b.unit_cost):null,num(b.amount),date,String(b.note||'').slice(0,300),now()).run();
-    await recomputeLedger(db,u.id);await log(db,u.id,'ledger_'+type,String(b.model).trim()+' '+qd);
+    const ins=await db.prepare("INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,given_unit_cost,amount,ref_type,date,note,created_at) VALUES(?,?,?,?,?,?,'manual',?,?,?)").bind(u.id,str(b.model,120),type,qd,hasCost?num(b.unit_cost):null,num(b.amount),date,String(b.note||'').slice(0,300),now()).run();
+    await recomputeLedger(db,u.id);await log(db,u.id,'ledger_'+type,str(b.model,120)+' '+qd);
     const row=await db.prepare('SELECT * FROM munshi_inventory_ledger WHERE id=? AND user_id=?').bind(ins.meta.last_row_id,u.id).first();
     return J({ok:true,entry:row,costing:'weighted-average'})}
    return J({costing:'weighted-average',ledger:(await db.prepare('SELECT * FROM munshi_inventory_ledger WHERE user_id=? ORDER BY seq DESC LIMIT 200').bind(u.id).all()).results})}
   const lm=p.match(/^\/api\/inventory-ledger\/(\d+)$/);
   if(lm&&req.method==='DELETE'){const row=await db.prepare("SELECT * FROM munshi_inventory_ledger WHERE id=? AND user_id=? AND ref_type='manual'").bind(+lm[1],u.id).first();if(!row)return J({error:'Not found (purchase/sale entries cannot be deleted here — delete the bill instead)'},404);await db.prepare('DELETE FROM munshi_inventory_ledger WHERE id=? AND user_id=?').bind(+lm[1],u.id).run();await recomputeLedger(db,u.id);await log(db,u.id,'ledger_delete',row.type+' '+row.model);return J({ok:true,deleted:+lm[1]})}
- if(p==='/api/dashboard'||p==='/api/report'){if(p==='/api/report'&&!hasFeature(u,'report'))return lockResp('report');const month=url.searchParams.get('month')||today().slice(0,7);
+ if((p==='/api/dashboard'||p==='/api/report')&&req.method==='GET'){if(p==='/api/report'&&!hasFeature(u,'report'))return lockResp('report');const month=url.searchParams.get('month')||today().slice(0,7);if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return J({error:'Keep the month format YYYY-MM'},400);
   const [pur,sal,exp]=await Promise.all([db.prepare("SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,(bill_photo<>'') AS has_photo FROM munshi_purchases WHERE user_id=?").bind(u.id).all(),db.prepare("SELECT id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,(bill_photo<>'') AS has_photo FROM munshi_sales WHERE user_id=?").bind(u.id).all(),db.prepare("SELECT id,category,amount,payment_method,note,date,(slip_photo<>'') AS has_photo FROM munshi_expenses WHERE user_id=?").bind(u.id).all()]).then(a=>a.map(x=>x.results));
   // Stock qty/value + COGS come from the inventory ledger (weighted-average
   // cost), NOT from monthly purchases. Legacy rows backfill on first read.
@@ -522,10 +655,11 @@ async function api(req,env,url){
   if(!hasFeature(u,'whatsapp_reminder')){ai.reminders=[];ai.alerts=ai.alerts.filter(x=>x.view!=='whatsapp')}
   if(!hasFeature(u,'low_stock')){ai.low_stock=[];ai.reorder=[];ai.alerts=ai.alerts.filter(x=>!/running low/.test(x.title))}
   const totalsOut={purchase:sum(pm,'total'),purchase_taxable:sum(pm,'taxable'),sale:sum(sm,'total'),revenue_taxable:revenueTaxable,cogs,gross_profit:grossProfit,operating_profit:operatingProfit,inventory_loss:inventoryLoss,cashflow:cashflowMonth,closing_stock_qty:closingQty,closing_stock_value:closingValue,received:sum(sm,'received'),paid:sum(pm,'paid'),expense:sum(em,'amount'),cgst:r2(sum(pm,'cgst')+sum(sm,'cgst')),sgst:r2(sum(pm,'sgst')+sum(sm,'sgst')),igst:r2(sum(pm,'igst')+sum(sm,'igst')),profit:operatingProfit};
-  if(!hasFeature(u,'report')){for(const k of['cogs','gross_profit','operating_profit','profit','cashflow','inventory_loss','revenue_taxable'])totalsOut[k]=null;ai.gross_profit=null;ai.operating_profit=null;ai.cogs=null;ai.cashflow=null;ai.profit_margin_percent=null;ai.gross_margin_percent=null;ai.gst=null;ai.summary='Profit and CA/GST report are in the Pro plan (₹599/month or ₹5,999/year). See Plans in the app.';ai.alerts=ai.alerts.filter(x=>!/profit|GST credit|Cost missing/.test(x.title))}
-  return J({month,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',ai,stock,stock_value:stockValueTotal,costing:'weighted-average',inventory_ledger:ledger.slice(-50).reverse(),stock_left:r2(Object.values(stock).reduce((a,b)=>a+b,0)),purchases:pm,sales:sm,expenses:em,totals:totalsOut,customer_dues:duesC,manufacturer_dues:duesM,received_by:receivedBy,firm:pub(u)})}
- if(p==='/api/activity')return J({activity:(await db.prepare('SELECT action,detail,created_at FROM munshi_activity_log WHERE user_id=? ORDER BY id DESC LIMIT 100').bind(u.id).all()).results});
- if(p==='/api/backup'){const t=async q=>(await db.prepare(q).bind(u.id).all()).results;return J({firm:pub(u),manufacturers:await t('SELECT * FROM munshi_manufacturers WHERE user_id=?'),purchases:await t('SELECT * FROM munshi_purchases WHERE user_id=?'),sales:await t('SELECT * FROM munshi_sales WHERE user_id=?'),expenses:await t('SELECT * FROM munshi_expenses WHERE user_id=?'),inventory_ledger:await t('SELECT * FROM munshi_inventory_ledger WHERE user_id=? ORDER BY seq')})}
+  if(!hasFeature(u,'report')){for(const k of['cogs','gross_profit','operating_profit','profit','cashflow','inventory_loss','revenue_taxable','cgst','sgst','igst'])totalsOut[k]=null;ai.gross_profit=null;ai.operating_profit=null;ai.cogs=null;ai.cashflow=null;ai.profit_margin_percent=null;ai.gross_margin_percent=null;ai.gst=null;ai.revenue_taxable=null;ai.summary='Profit and CA/GST report are in the Pro plan (₹599/month or ₹5,999/year). See Plans in the app.';ai.alerts=ai.alerts.filter(x=>!/profit|GST credit|Cost missing/.test(x.title));ai.models.forEach(m=>{m.avg_cost=null})}
+  if(!hasFeature(u,'low_stock'))ai.models.forEach(m=>{m.cover_days=null})
+  return J({month,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',ai,stock,stock_value:stockValueTotal,costing:'weighted-average',inventory_ledger:ledger.slice(-50).reverse(),stock_left:r2(Object.values(stock).reduce((a,b)=>a+b,0)),purchases:pm,sales:sm,open_sales:sal.filter(x=>x.total>x.received),expenses:em,totals:totalsOut,customer_dues:duesC,manufacturer_dues:duesM,received_by:receivedBy,firm:pub(u)})}
+ if(p==='/api/activity'&&req.method==='GET')return J({activity:(await db.prepare('SELECT action,detail,created_at FROM munshi_activity_log WHERE user_id=? ORDER BY id DESC LIMIT 100').bind(u.id).all()).results});
+ if(p==='/api/backup'&&req.method==='GET'){const t=async q=>(await db.prepare(q).bind(u.id).all()).results;return J({firm:pub(u),manufacturers:await t('SELECT * FROM munshi_manufacturers WHERE user_id=?'),purchases:await t('SELECT * FROM munshi_purchases WHERE user_id=?'),sales:await t('SELECT * FROM munshi_sales WHERE user_id=?'),expenses:await t('SELECT * FROM munshi_expenses WHERE user_id=?'),inventory_ledger:await t('SELECT * FROM munshi_inventory_ledger WHERE user_id=? ORDER BY seq')})}
  return J({error:'Not found'},404);
 }
 const PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CounterVault — Powered by NM Enterprises</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0e7c72"><style>
@@ -556,7 +690,7 @@ main{max-width:920px;margin:auto;padding-bottom:110px}.muted{color:var(--mut)}.r
 #bottomnav{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:90;background:rgba(255,253,248,.94);backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:26px;display:grid;grid-template-columns:repeat(4,1fr);padding:8px;box-shadow:0 24px 52px rgba(22,35,63,.18)}
 #bottomnav .navind{position:absolute;top:8px;bottom:8px;left:8px;width:calc((100% - 16px)/4);background:var(--mint);border-radius:18px;transition:transform .55s var(--spring),opacity .3s;pointer-events:none}#bottomnav button{position:relative;z-index:1;background:none;color:var(--mut);box-shadow:none;border-radius:18px;padding:8px 2px;font-size:12px;font-weight:700;transition:color .3s,transform .45s var(--spring)}#bottomnav button span{display:block;font-size:20px;transition:transform .45s var(--spring)}#bottomnav button.active{color:var(--teal)}#bottomnav button.active span{transform:scale(1.18) translateY(-1px)}
 #aiSheet{position:fixed;inset:0;z-index:130;background:rgba(22,35,63,.5);backdrop-filter:blur(4px);display:none;align-items:flex-end}#aiSheet.show{display:flex}
-#aiPanel{background:var(--paper);width:100%;max-height:88vh;overflow:auto;border-radius:30px 30px 0 0;padding:22px 18px calc(24px + env(safe-area-inset-bottom));animation:sheet .5s var(--spring) both}@keyframes sheet{from{transform:translateY(60px);opacity:0}to{transform:none;opacity:1}}
+#aiPanel{background:var(--paper);width:100%;max-height:88dvh;overscroll-behavior:contain;overflow:auto;border-radius:30px 30px 0 0;padding:22px 18px calc(24px + env(safe-area-inset-bottom));animation:sheet .5s var(--spring) both}@keyframes sheet{from{transform:translateY(60px);opacity:0}to{transform:none;opacity:1}}
 .tilt{transform-style:preserve-3d;will-change:transform}
 @media(min-width:900px){#drawer{left:0;transform:none}main{margin-left:300px}header{margin-left:282px}#bottomnav{display:none!important}.grid{grid-template-columns:repeat(4,1fr)}}
 
@@ -761,7 +895,6 @@ main{padding-bottom:104px}
 <header><button class="ghost burger" onclick="toggleDrawer()" aria-label="Menu">☰</button><div class="brandTile">◉‿◉</div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" onchange="setLang(this.value)"><option value="en">English</option><option value="hi">Hindi</option><option value="hing">Hinglish</option><option value="pa">Punjabi</option></select></header>
 <nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px">◉‿◉</div><div class="drawerFirm" id="drawerName">CounterVault</div><div class="muted" style="margin:0 4px 14px">Powered by NM Enterprises</div><div id="menu"></div></nav>
 <div id="scrim" onclick="closeDrawer()"></div><main id="app"></main><nav id="bottomnav"></nav><div id="aiSheet" onclick="if(event.target===this)closeAi()"><div id="aiPanel"></div></div>
-<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>setTimeout(function(){var s=document.getElementById('splash');if(s){s.style.opacity=0;setTimeout(function(){s.remove()},400)}},2500)</script>
 <script>
 let T=localStorage.token||'',U=null,view='home',EDIT=null,DC=null,DCt=0,MC=null,LANG=localStorage.lang||'en',locked=false,lastAct=Date.now(),PREFILL_MODEL='',LAST_BILL=null;
@@ -791,7 +924,9 @@ function lockCard(f){const need=FEAT_JS[f],label={whatsapp_reminder:'One-tap Wha
 async function waReminder(phone,msg){try{const d=await api('/api/whatsapp-reminder','POST',{phone,message:msg});open(d.link,'_blank')}catch(e){alert(e.message);go('plans')}}
 function applyBrand(){document.title=APP_NAME;['title','drawerName','splashName'].forEach(i=>{const e=$(i);if(e)e.textContent=APP_NAME})}applyBrand();
 function setLang(v){LANG=v;localStorage.lang=v;render()}
-async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
+const istToday=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
+const _busy=new Set();async function once(key,fn){if(_busy.has(key))return;_busy.add(key);try{return await fn()}finally{_busy.delete(key)}}
+async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401&&T&&!p.startsWith('/api/auth/')){T='';U=null;DC=null;localStorage.removeItem('token');setTimeout(()=>render(),0)}const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
 
 /* ===== Admin access permission card (Allow / Deny / Revoke) =====
    NM admin private data tabhi dekhe jab client yahan Allow kare.
@@ -930,21 +1065,21 @@ function menu(){const icons={home:'⌂',sell:'🧾',buy:'📦',stock:'▦',whats
  +'<div class=drawerLabel>Everything else</div>'+['expense','bills','report','plans','security','support'].map(item).join('')
  +'<div class=drawerFoot><button class=navItem onclick="lock()"><span class=ico>🔒</span>Lock</button><button class=navItem onclick="logout()"><span class=ico>↩</span>Logout</button></div>'}
 function skeleton(){return '<div class=skel><div style="width:45%"></div><div style="width:85%;height:52px"></div><div style="width:70%"></div><div style="width:60%"></div></div><div class=skel><div style="width:55%"></div><div style="width:90%">'+'</div></div>'}
-function go(v){view=v;closeDrawer();closeAi();window.scrollTo(0,0);if(T&&!DC)$('app').innerHTML=skeleton();render()}
+function go(v){view=v;if(v==='support')window._sup=null;if(v==='security')window._act=null;closeDrawer();closeAi();window.scrollTo(0,0);if(T&&!DC)$('app').innerHTML=skeleton();render()}
 function sellModel(m){PREFILL_MODEL=m||'';LAST_BILL=null;go('sell')}
 function countUp(){document.querySelectorAll('[data-count]').forEach(el=>{const target=parseFloat(el.dataset.count)||0,pre=el.dataset.prefix||'',t0=performance.now(),dur=750;const step=now=>{const k=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-k,3);el.textContent=pre+Math.round(target*e).toLocaleString('en-IN');if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step)})}
-function logout(){localStorage.removeItem('token');T='';U=null;render()}
+async function logout(){const old=T;T='';U=null;DC=null;DCt=0;MC=null;window._sup=null;window._act=null;window._chatHistory=[];window._chatPending=null;localStorage.removeItem('token');render();if(old)try{await fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+old}})}catch(e){}}
 function lock(){if(U&&U.has_pin){locked=true;render()}}
 setInterval(()=>{if(U&&U.has_pin&&Date.now()-lastAct>5*60e3)lock()},30000);addEventListener('click',()=>lastAct=Date.now());
-async function photo(input){const f=input.files[0];if(!f)return'';try{const bmp=await createImageBitmap(f);const sc=Math.min(1,1200/Math.max(bmp.width,bmp.height));const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.8)}catch(e){return await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f)})}}
-async function scanBill(kind){const img=await photo($('photo'));if(!img){alert('Choose the bill photo first');return}const b=$('scanbtn');b.textContent='AI is reading…';try{const d=await api('/api/scan-bill','POST',{image:img});if(!d.ai){alert(d.error);return}const f=d.fields||{};const set=(id,v)=>{const el=$(id);if(el&&v!==undefined&&v!==''&&v!==0)el.value=v};
+async function photo(input){const f=input.files[0];if(!f)return'';if(f.size>12000000)throw new Error('Photo is too large. Choose a smaller photo.');if(f.type&&!f.type.startsWith('image/'))throw new Error('Choose a photo file only.');try{const bmp=await createImageBitmap(f);const sc=Math.min(1,1200/Math.max(bmp.width,bmp.height));const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.8)}catch(e){return await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f)})}}
+async function scanBill(kind){const img=await photo($('photo'));if(!img){alert('Choose the bill photo first');return}const b=$('scanbtn');if(b.disabled)return;b.disabled=true;b.textContent='AI is reading…';try{const d=await api('/api/scan-bill','POST',{image:img});if(!d.ai){alert(d.error);return}const f=d.fields||{};const set=(id,v)=>{const el=$(id);if(el&&v!==undefined&&v!==''&&v!==0)el.value=v};
 if(kind==='buy'){if(f.party_name){const sel=$('mfr');let found=[...sel.options].some(o=>o.value===f.party_name);if(found)sel.value=f.party_name;else{sel.value='__new';mfrNew();$('mfrname').value=f.party_name}}set('paid',f.paid||f.total)}else{set('cust',f.party_name);set('received',f.paid||'');set('totalamt',f.total||(f.taxable?Math.round(f.taxable*(1+(f.gst_rate||18)/100)*100)/100:''))}
-set('model',f.model);set('qty',f.qty);set('taxable',f.taxable);set('rate',f.gst_rate);set('hsn',f.hsn);set('billno',f.bill_no);set('pgstin',f.party_gstin);set('date',f.date);const md=document.querySelector('details.more');if(md)md.open=true;if(kind==='sell')liveCalc();alert('AI filled it — please check before saving.')}catch(e){alert(e.message)}finally{b.textContent='🤖 AI Scan Bill'}}
+set('model',f.model);set('qty',f.qty);set('taxable',f.taxable);set('rate',f.gst_rate);set('hsn',f.hsn);set('billno',f.bill_no);set('pgstin',f.party_gstin);set('date',f.date);const md=document.querySelector('details.more');if(md)md.open=true;if(kind==='sell')liveCalc();alert('AI filled it — please check before saving.')}catch(e){alert(e.message)}finally{b.disabled=false;b.textContent='🤖 AI Scan Bill'}}
 function rowBtns(kind,x){return ' <button class=ghost data-k="'+kind+'" data-id="'+x.id+'" onclick="editRow(this.dataset.k,+this.dataset.id)">✏️ Edit</button> <button class=ghost style="background:#fee2e2;color:#991b1b" data-k="'+kind+'" data-id="'+x.id+'" onclick="delRow(this.dataset.k,+this.dataset.id)">🗑 Delete</button>'}
 window._rows={};
 
-function toggleDrawer(){const o=$('drawer').classList.toggle('open');$('scrim').classList.toggle('show',o)}
-function closeDrawer(){$('drawer').classList.remove('open');$('scrim').classList.remove('show')}
+function toggleDrawer(){const o=$('drawer').classList.toggle('open');$('scrim').classList.toggle('show',o);document.body.style.overflow=o?'hidden':''}
+function closeDrawer(){$('drawer').classList.remove('open');$('scrim').classList.remove('show');if(!$('aiSheet').classList.contains('show'))document.body.style.overflow=''}
 function bottomNav(){const nav=$('bottomnav');const items=[['home','⌂','home'],['stock','▦','stock'],['sell','🧾','bill'],['whatsapp','💬','whatsapp'],['ai','✦','ai']];
  if(!T||locked){nav.style.display='none';return}
  nav.style.display='';
@@ -1090,13 +1225,13 @@ function chatCtx(){const d=DC||{},a=d.ai||{},daily=a.daily_sales||[];
  grossProfit:(d.totals||{}).gross_profit,operatingProfit:(d.totals||{}).operating_profit,cashflow:(d.totals||{}).cashflow,
  gstNet:Math.max(((a.gst||{}).net_payable_estimate)||0,0),stock:d.stock||{},stockLeft:d.stock_left,stockValue:d.stock_value,
  dues:d.customer_dues||{},reminders:a.reminders||[],low:(a.low_stock||[]),toPay:Object.values(d.manufacturer_dues||{}).reduce((x,y)=>x+y,0),
- topModel:a.top_model?a.top_model.model:null,sales:d.sales||[],
- customers:[...new Set((d.sales||[]).map(x=>x.customer))],
+ topModel:a.top_model?a.top_model.model:null,sales:[...(d.sales||[]),...(d.open_sales||[]).filter(x=>!(d.sales||[]).some(y=>y.id===x.id))],
+ customers:[...new Set([...(d.sales||[]).map(x=>x.customer),...Object.keys(d.customer_dues||{})])],
  manufacturers:[...new Set([...(MC||[]).map(x=>x.name),...(d.purchases||[]).map(x=>x.manufacturer)])]}}
 function chatBubble(text,who){const box=$('chatMsgs');if(!box)return null;const div=document.createElement('div');div.className='bubble '+who;div.textContent=text;box.appendChild(div);box.scrollTop=box.scrollHeight;return div}
 async function chatRefresh(){try{DC=await api('/api/dashboard');DCt=Date.now()}catch(e){}render()}
 async function chatExec(act){
- const todayIso=new Date().toISOString().slice(0,10);
+ const todayIso=istToday();
  if(act.kind==='stockadd'||act.kind==='stockkam'){const q=act.kind==='stockadd'?act.qty:-act.qty;
   const r=await api('/api/inventory-ledger','POST',{type:'adjustment',model:act.model,qty:q,date:todayIso,note:'Naiyer AI chat'});
   return{undo:async()=>{await api('/api/inventory-ledger/'+r.entry.id,'DELETE')}}}
@@ -1106,7 +1241,7 @@ async function chatExec(act){
   await api('/api/firm','POST',{firm_name:act.name,gstin:U.gstin||'',address:U.address||'',phone:U.phone||'',ca_name:U.ca_name||'',ca_whatsapp:U.ca_whatsapp||''});
   U=(await api('/api/me')).user;
   return{undo:async()=>{await api('/api/firm','POST',{firm_name:old,gstin:U.gstin||'',address:U.address||'',phone:U.phone||'',ca_name:U.ca_name||'',ca_whatsapp:U.ca_whatsapp||''});U=(await api('/api/me')).user}}}
- if(act.kind==='custphone'){const row=(DC.sales||[]).find(x=>x.id===act.saleId);
+ if(act.kind==='custphone'){const row=[...(DC.sales||[]),...(DC.open_sales||[])].find(x=>x.id===act.saleId);if(!row)throw new Error('Bill not found. Refresh and try again.');
   const put=phone=>api('/api/sales/'+act.saleId,'PUT',{customer:row.customer,phone,model:row.model,qty:row.qty,taxable:row.taxable,gst_rate:row.gst_rate,inter_state:row.igst>0,received:row.received,payment_method:row.payment_method,hsn:row.hsn,bill_no:row.bill_no,party_gstin:row.party_gstin,date:row.date});
   await put(act.phone);return{undo:async()=>{await put(act.oldPhone)}}}
  if(act.kind==='bill'){const rate=parseFloat(localStorage.defaultGst||18);
@@ -1115,7 +1250,7 @@ async function chatExec(act){
  if(act.kind==='purchase'){const rate=parseFloat(localStorage.defaultGst||18);
   await api('/api/purchases','POST',{manufacturer:act.manufacturer,model:act.model,qty:act.qty,taxable:Math.round(act.total/(1+rate/100)*100)/100,gst_rate:rate,paid:0,date:todayIso});
   return{msg:'Purchase saved ✓ '+act.model+' ×'+act.qty+' added to stock.'}}
- if(act.kind==='payment'){const row=(DC.sales||[]).find(x=>x.id===act.saleId);
+ if(act.kind==='payment'){const row=[...(DC.sales||[]),...(DC.open_sales||[])].find(x=>x.id===act.saleId);if(!row)throw new Error('Bill not found. Refresh and try again.');
   await api('/api/sales/'+act.saleId,'PUT',{customer:row.customer,phone:row.phone,model:row.model,qty:row.qty,taxable:row.taxable,gst_rate:row.gst_rate,inter_state:row.igst>0,received:act.newReceived,payment_method:row.payment_method,hsn:row.hsn,bill_no:row.bill_no,party_gstin:row.party_gstin,date:row.date});
   return{msg:'Payment entry saved ✓ '+act.customer+' payment of '+rs(act.amount)+' recorded.'}}
  if(act.kind==='reminder'){window.open(waLink(act.phone,act.message),'_blank');
@@ -1123,20 +1258,22 @@ async function chatExec(act){
  return{msg:'Done ✓'}}
 async function chatDoAction(res){
  const box=$('chatMsgs');
- if(res.confirm){window._chatPending=res;
+ if(res.confirm){document.querySelectorAll('.confirmCard').forEach(c=>c.remove());window._chatPending=res;
   const card=document.createElement('div');card.className='confirmCard';
   card.innerHTML='<b>Please confirm</b>'+esc(res.summary)+'<div class=rowBtns><button onclick="chatConfirm()">✓ Confirm</button><button class=ghost onclick="chatCancel(this)">Cancel</button></div>';
   box.appendChild(card);box.scrollTop=box.scrollHeight;return}
+ if(window._chatBusy){chatBubble('One moment — previous work is still saving.','ai');return}
+ window._chatBusy=true;
  try{const out=await chatExec(res.action);await chatRefresh();
   const b=chatBubble(res.summary,'ai');
-  if(out.undo&&b){window._chatUndo=out.undo;const btn=document.createElement('button');btn.className='undoBtn';btn.textContent='↩ Undo';
-   btn.onclick=async()=>{btn.disabled=true;try{await window._chatUndo();await chatRefresh();chatBubble('Undone ✓ Back to how it was.','ai')}catch(e){chatBubble('Undo failed: '+e.message,'ai')}};
+  if(out.undo&&b){const undoFn=out.undo;const btn=document.createElement('button');btn.className='undoBtn';btn.textContent='↩ Undo';
+   btn.onclick=async()=>{btn.disabled=true;try{await undoFn();await chatRefresh();chatBubble('Undone ✓ Back to how it was.','ai')}catch(e){btn.disabled=false;chatBubble('Undo failed: '+e.message,'ai')}};
    b.appendChild(document.createElement('br'));b.appendChild(btn)}
- }catch(e){chatBubble('Not done: '+e.message+' Nothing was saved.','ai')}}
-async function chatConfirm(){const res=window._chatPending;if(!res)return;window._chatPending=null;
+ }catch(e){chatBubble('Not done: '+e.message+' Nothing was saved.','ai')}finally{window._chatBusy=false}}
+async function chatConfirm(){const res=window._chatPending;if(!res||window._chatBusy)return;window._chatPending=null;window._chatBusy=true;
  document.querySelectorAll('.confirmCard').forEach(c=>c.remove());
  try{const out=await chatExec(res.action);await chatRefresh();chatBubble(out.msg||'Done ✓','ai')}
- catch(e){chatBubble('Not done: '+e.message+' Nothing was saved.','ai')}}
+ catch(e){chatBubble('Not done: '+e.message+' Nothing was saved.','ai')}finally{window._chatBusy=false}}
 function chatCancel(btn){window._chatPending=null;btn.closest('.confirmCard').remove();chatBubble('Okay, cancelled. Nothing was saved.','ai')}
 function chatSend(text){const inp=$('chatInput');const msg=(text!==undefined?text:inp.value).trim();if(!msg)return;
  if(inp)inp.value='';chatBubble(msg,'me');
@@ -1160,11 +1297,12 @@ async function openAi(){if(!T)return;if(!hasF('naiyer_chat')){go('plans');return
  +'<div class=chatChips>'+['Today’s sale?','How much dues?','Low stock?','This month profit?','Make a bill','Help'].map(c=>'<button onclick="chatSend(this.textContent)">'+c+'</button>').join('')+'</div>'
  +'<div class=chatRow><input id=chatInput placeholder="Type — for example: add 5 almirah" autocomplete=off onkeydown="if(event.key===\\'Enter\\')chatSend()"><button onclick="chatSend()" aria-label="Send">➤</button></div>'
  +'<details class=more style="margin-top:14px"><summary>Today’s work — full list ▾</summary>'+aiHtml(DC,false)+'</details>';
- $('aiSheet').classList.add('show');
+ $('aiSheet').classList.add('show');document.body.style.overflow='hidden';
  const a=DC.ai||{};const w=scoreWords(a);
  chatBubble('Hello! I am Naiyer AI. '+w.t+' — '+w.d+'\\nType and I will do it: "add 5 almirah" happens instantly (Undo available); bill/payment/WhatsApp ask Confirm first.','ai');
  setTimeout(()=>{const i=$('chatInput');if(i&&matchMedia('(hover:hover)').matches)i.focus()},350)}
-function closeAi(){$('aiSheet').classList.remove('show')}
+function closeAi(){$('aiSheet').classList.remove('show');document.body.style.overflow=''}
+addEventListener('keydown',e=>{if(e.key==='Escape'){closeAi();closeDrawer()}});
 async function copySummary(){try{await navigator.clipboard.writeText((DC&&DC.ai&&DC.ai.summary)||'');alert('Summary copied')}catch(e){alert((DC&&DC.ai&&DC.ai.summary)||'')}}
 addEventListener('pointermove',e=>{if(matchMedia('(hover:none)').matches)return;const el=e.target.closest&&e.target.closest('.tilt');document.querySelectorAll('.tilt').forEach(x=>{if(x!==el)x.style.transform=''});if(!el)return;const r=el.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;el.style.transform='perspective(800px) rotateY('+(x*7)+'deg) rotateX('+(-y*7)+'deg) translateY(-2px)'});
 function pickModel(m){const el=$('model');if(el)el.value=m;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('sel',c.dataset.m===m))}
@@ -1177,10 +1315,10 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
  if(U&&U.needs_onboarding){app.innerHTML=onboardingHtml({email:U.email,firm_name:U.firm_name,phone:U.phone,address:U.address,gstin:U.gstin},'session');return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button onclick="unlock()">Unlock</button></div>';return}
  let d=DC;const fresh=DC&&Date.now()-DCt<60000;
- if(!fresh){const load=api('/api/dashboard').then(async x=>{DC=x;DCt=Date.now();
+ if(!fresh){const load=api('/api/dashboard').then(async x=>{DC=x;DCt=Date.now();if(x.firm)U=x.firm;
   /* Background refresh poora page dobara banata hai; user jahan scroll
      karke padh raha tha wahi rakho, upar mat phenko. */
-  if(d){const y=window.scrollY;await render();if(window.scrollY!==y)window.scrollTo(0,y);}return x});
+  if(d&&!['buy','sell','expense','support','security'].includes(view)){const y=window.scrollY;await render();if(window.scrollY!==y)window.scrollTo(0,y);}return x});
   if(!d){app.innerHTML=skeleton();try{d=await load}catch(e){app.innerHTML='<div class=card><h2>Connection problem</h2><p class=muted>'+esc(e.message)+'</p><button onclick="DC=null;render()">Try again</button> <button class=ghost onclick="logout()">Logout</button></div>';return}}}
  const day=new Date().getDate();window._rows={purchases:d.purchases,sales:d.sales,expenses:d.expenses};
  if(view==='home'){const a=d.ai||{};const daily=a.daily_sales||[];const mx=Math.max(...daily.map(x=>x.sale),1);const w=scoreWords(a);
@@ -1200,7 +1338,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   countUp();loadAccessCards()}
  if(view==='ai')app.innerHTML=hasF('naiyer_chat')?'<div class="card">'+aiHtml(d,true)+'</div>':lockCard('naiyer_chat');
  if(view==='buy'){if(!MC)MC=(await api('/api/manufacturers')).manufacturers;const m=MC;app.innerHTML='<div class=card><h2>'+t('buy')+'</h2><label>Manufacturer</label><select id=mfr onchange="mfrNew()"><option value="">Choose manufacturer…</option>'+m.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'<option value="__new">+ New manufacturer</option></select><input id=mfrname placeholder="New manufacturer name" style="display:none"><input id=model placeholder="Model"><input id=qty type=number placeholder=Qty><input id=taxable type=number placeholder="Amount before GST ₹"><input id=rate type=number placeholder="GST rate %" value="'+(localStorage.defaultGst||18)+'"><label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label><input id=paid type=number placeholder="Paid ₹"><input id=hsn placeholder="HSN code"><input id=billno placeholder="Bill number"><input id=pgstin placeholder="Manufacturer GSTIN"><input id=date type=date><label>Bill photo</label><input id=photo type=file accept="image/*"><button class=ghost id=scanbtn onclick="scanBill(\\'buy\\')">🤖 AI Scan Bill</button> <button onclick="saveBuy()">Save Purchase</button></div><div class=card>'+d.purchases.map(x=>'<div class=row><span>'+esc(x.manufacturer)+' · '+esc(x.model)+' ×'+x.qty+'</span><b>'+rs(x.total)+'</b>'+rowBtns('purchases',x)+'</div>').join('')+'</div><div class=card><h3>Manufacturers</h3><p class=muted>If a name is wrong, tap Edit. Deleting will not remove old purchases.</p>'+m.map(x=>'<div class=row><span>'+esc(x.name)+'</span>'+rowBtns('manufacturers',x)+'</div>').join('')+'</div>'}
- if(view==='sell'){const models=Object.entries(d.stock);const todayIso=new Date().toISOString().slice(0,10);
+ if(view==='sell'){const models=Object.entries(d.stock);const todayIso=istToday();
   const last=LAST_BILL?'<div class=success><b>✓ Bill saved</b><div class=muted>'+esc(LAST_BILL.customer)+' · '+esc(LAST_BILL.model)+' · Total '+rs(LAST_BILL.total)+' · Received '+rs(LAST_BILL.received)+' · Balance '+rs(Math.max(LAST_BILL.total-LAST_BILL.received,0))+'</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><a target="_blank" href="'+waLink(LAST_BILL.phone,LAST_BILL.msg)+'"><button class=wabtn>💬 Send Bill on WhatsApp</button></a><button class=ghost onclick="LAST_BILL=null;render()">Make Another Bill</button><button class=ghost onclick="LAST_BILL=null;go(\\'home\\')">Done</button></div></div>':'';
   app.innerHTML='<div class=card><h2>'+t('makeBill')+'</h2>'+last
   +'<label>'+t('customer')+'</label><input id=cust placeholder="'+t('customer')+'" autocomplete=off>'
@@ -1251,8 +1389,8 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
  if(view==='security'){const a=window._act||(window._act=(await api('/api/activity')).activity);app.innerHTML='<div class=accessSlot data-access=full></div><div class=card><h2>Security</h2><input id=newpin type="password" inputmode=numeric placeholder="New PIN 4-6 digits"><button onclick="setPin()">Set PIN</button> <button class=ghost onclick="setPin(true)">Remove PIN</button><p class=muted>Auto-lock after 5 minutes.</p><button class=ghost onclick="backup()">Download Data Backup</button><h3>Activity</h3>'+a.map(x=>'<div class=row><span>'+esc(x.action)+' '+esc(x.detail)+'</span><span class=muted>'+esc(x.created_at.slice(0,10))+'</span></div>').join('')+'</div>';loadAccessCards()}
 }
 function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Enter your email first');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Enter a correct email');return null}if(!password){alert('Enter your password first');return null}return{email,password}}
-async function login(){const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
-async function register(){const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim()});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
+async function login(){return once('login',async()=>{const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
+async function register(){return once('register',async()=>{const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim()});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
 /* Google login (free): button Google se aata hai, password Google ke paas
    rehta hai. Server ID token verify karke hi session deta hai. Client ID
    set na ho to saaf "coming soon" — fake button nahi. */
@@ -1334,23 +1472,23 @@ async function initGoogleLogin(){const box=$('googleBtn');if(!box)return;const m
   sc.onload=draw;sc.onerror=()=>{const m=$('googleMsg');if(m)m.textContent='Google login could not load. Tap Continue with Google to retry, or use email login.'};
   document.head.appendChild(sc)}
 }catch(e){const m=$('googleMsg');if(m)m.textContent='Google login could not load. Tap Continue with Google to retry, or use email login.'}}
-async function unlock(){const d=await api('/api/pin/verify','POST',{pin:$('pin').value});if(d.ok){locked=false;render()}else alert('Wrong PIN')}
+async function unlock(){try{const d=await api('/api/pin/verify','POST',{pin:$('pin').value});if(d.ok){locked=false;render()}else alert('Wrong PIN')}catch(e){alert(e.message)}}
 function mfrNew(){$('mfrname').style.display=$('mfr').value==='__new'?'block':'none'}
-async function saveLedger(){try{await api('/api/inventory-ledger','POST',{type:$('ltype').value,model:$('lmodel').value.trim(),qty:$('lqty').value,unit_cost:$('lcost').value,amount:$('lamount').value,date:$('ldate').value,note:$('lnote').value});DC=null;alert('Stock entry saved');render()}catch(e){alert(e.message)}}
+async function saveLedger(){return once('ledger',async()=>{try{await api('/api/inventory-ledger','POST',{type:$('ltype').value,model:$('lmodel').value.trim(),qty:$('lqty').value,unit_cost:$('lcost').value,amount:$('lamount').value,date:$('ldate').value,note:$('lnote').value});DC=null;alert('Stock entry saved');render()}catch(e){alert(e.message)}})}
 async function delLedger(id){if(!confirm('Delete for sure? Stock and accounts will adjust automatically.'))return;try{await api('/api/inventory-ledger/'+id,'DELETE');DC=null;render()}catch(e){alert(e.message)}}
-async function delRow(kind,id){if(!confirm('Delete for sure? Stock and accounts will adjust automatically.'))return;await api('/api/'+kind+'/'+id,'DELETE');DC=null;MC=null;window._act=null;render()}
+async function delRow(kind,id){if(!confirm('Delete for sure? Stock and accounts will adjust automatically.'))return;return once('del'+kind+id,async()=>{try{await api('/api/'+kind+'/'+id,'DELETE');DC=null;MC=null;window._act=null;render()}catch(e){alert(e.message)}})}
 async function editRow(kind,id){let x=(window._rows[kind]||[]).find(r=>r.id===id);if(kind==='manufacturers'){x=(MC||[]).find(r=>r.id===id);if(!x)return;const name=prompt('Manufacturer name',x.name);if(!name)return;await api('/api/manufacturers/'+id,'PUT',{name,phone:x.phone||'',gstin:x.gstin||''});DC=null;MC=null;render();return}
  if(!x)return;EDIT={kind,id};view=kind==='purchases'?'buy':kind==='sales'?'sell':'expense';await render();
  const set=(i,v)=>{const e=$(i);if(e&&v!==undefined)e.value=v};
- if(kind==='purchases'){set('mfr',x.manufacturer);set('paid',x.paid);set('pgstin',x.party_gstin)}
- if(kind==='sales'){set('cust',x.customer);set('phone',x.phone);set('totalamt',x.total);set('received',x.received);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Credit Card');set('pgstin',x.party_gstin);const md=document.querySelector('details.more');if(md)md.open=true}
- if(kind==='expenses'){set('cat',x.category);set('amt',x.amount);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Credit Card');set('note',x.note)}
+ if(kind==='purchases'){const sel=$('mfr');if(sel&&x.manufacturer&&![...sel.options].some(o=>o.value===x.manufacturer)){const o=document.createElement('option');o.textContent=x.manufacturer;sel.appendChild(o)}set('mfr',x.manufacturer);set('paid',x.paid);set('pgstin',x.party_gstin);if($('inter'))$('inter').checked=x.igst>0}
+ if(kind==='sales'){set('cust',x.customer);set('phone',x.phone);set('totalamt',x.total);set('received',x.received);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Cash');set('pgstin',x.party_gstin);if($('inter'))$('inter').checked=x.igst>0;const md=document.querySelector('details.more');if(md)md.open=true}
+ if(kind==='expenses'){const cs=$('cat');if(cs&&x.category&&![...cs.options].some(o=>o.value===x.category)){const o=document.createElement('option');o.textContent=x.category;cs.appendChild(o)}set('cat',x.category);set('amt',x.amount);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Cash');set('note',x.note)}
  set('model',x.model);pickModel(x.model||'');set('qty',x.qty);if(kind!=='sales')set('taxable',x.taxable);set('rate',x.gst_rate);set('hsn',x.hsn);set('billno',x.bill_no);set('date',x.date);if(kind==='sales')liveCalc();
  alert('Details are in the form. Fix and tap Save.')}
 function checkPayConfig(){api('/api/payment-config').then(c=>{const n=$('payNote');if(!n)return;if(c.razorpay_enabled){document.querySelectorAll('.payOnlineBtn').forEach(b=>b.style.display='');n.textContent='Pay securely online by UPI/card/netbanking (Razorpay). Plan starts only after our server verifies the payment. If payment fails or you cancel, your current plan keeps running. UPI UTR option is also below each plan.'}else n.textContent='Online payment is being connected. Pay by UPI and send the UTR below for now — NM Enterprises approves usually within 24 hours.'}).catch(()=>{const n=$('payNote');if(n)n.textContent='Pay by UPI and send the UTR below.'})}
-async function payOnline(plan,cycle,btn){btn.disabled=true;const msg=$('payMsg');
- try{const d=await api('/api/razorpay/order','POST',{plan,cycle});
- if(typeof Razorpay==='undefined'){if(msg)msg.textContent='Payment window did not load. Check your internet, or pay by UPI UTR below.';btn.disabled=false;return}
+async function payOnline(plan,cycle,btn){if(btn.disabled)return;btn.disabled=true;const msg=$('payMsg');
+ try{if(typeof Razorpay==='undefined')await new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://checkout.razorpay.com/v1/checkout.js';sc.onload=res;sc.onerror=rej;document.head.appendChild(sc)});
+ const d=await api('/api/razorpay/order','POST',{plan,cycle});
  let settled=false;
  const rzp=new Razorpay({key:d.key_id,amount:d.amount,currency:d.currency,order_id:d.razorpay_order_id,name:'CounterVault',description:PLAN_JS[d.plan].name+' plan ('+d.cycle+') · Powered by NM Enterprises',prefill:{email:d.email},theme:{color:'#0e7c72'},
  handler:async resp=>{settled=true;if(msg)msg.textContent='Payment received. Verifying on the server…';
@@ -1360,17 +1498,17 @@ async function payOnline(plan,cycle,btn){btn.disabled=true;const msg=$('payMsg')
  modal:{ondismiss:()=>{if(!settled&&msg)msg.textContent='Payment cancelled. Your current plan keeps running — nothing was charged.';btn.disabled=false}}});
  rzp.on('payment.failed',()=>{settled=true;btn.disabled=false;if(msg)msg.textContent='Payment failed. Your current plan keeps running. Try again or pay by UPI UTR.'});
  rzp.open()}catch(e){if(msg)msg.textContent=e.message;btn.disabled=false}}
-async function requestPlan(plan,cycle){const utr=prompt('Pay by UPI first, then enter the transaction ID (UTR). You can also leave it blank and share it on support.');if(utr===null)return;try{const d=await api('/api/plan/request','POST',{plan,cycle,utr});alert(d.message)}catch(e){alert(e.message)}}
-async function sendSupport(){const m=$('supmsg').value.trim();if(!m){alert('Write the message first');return}await api('/api/support','POST',{message:m});window._sup=null;alert('Sent. The NM team will reply here.');render()}
-async function saveBuy(){const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}}
-async function saveSell(){const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0 (in More details)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo(0,0)}
-async function saveExp(){DC=null;await api(EDIT&&EDIT.kind==='expenses'?'/api/expenses/'+EDIT.id:'/api/expenses',EDIT&&EDIT.kind==='expenses'?'PUT':'POST',{category:$('cat').value,amount:$('amt').value,payment_method:$('pm').value,note:$('note').value,date:$('date').value,slip_photo:await photo($('photo'))});EDIT=null;go('home')}
-async function viewPhoto(k,id){const d=await api('/api/bill-photo?type='+k+'&id='+id);$('ph').innerHTML='<img src="'+esc(d.photo)+'" style="max-width:100%;border-radius:12px">'}
-async function saveFirm(){await api('/api/firm','POST',{firm_name:$('firmname').value,gstin:$('gstin').value,address:$('addr').value,phone:$('fphone').value,ca_name:$('caname').value,ca_whatsapp:$('cawa').value});U=(await api('/api/me')).user;alert('Saved')}
-async function pdf(){const m=$('month').value,d=await api('/api/report?month='+m);const w=open('','_blank');w.document.write('<title>CA Report</title><h1>'+esc(U.firm_name||'NM Enterprises')+'</h1><p>GSTIN: '+esc(U.gstin||'Not added yet')+'<br>'+esc(U.address)+'</p><h2>CA / GST Report '+m+'</h2><p>Closing stock: '+d.totals.closing_stock_qty+' (value '+rs(d.totals.closing_stock_value)+', weighted-average cost) '+JSON.stringify(d.stock)+'</p><p>Sale '+rs(d.totals.sale)+' · Revenue without GST '+rs(d.totals.revenue_taxable)+' · COGS '+rs(d.totals.cogs)+' · Gross profit '+rs(d.totals.gross_profit)+' · Expense '+rs(d.totals.expense)+' · Damage/adjustment loss '+rs(d.totals.inventory_loss)+' · Operating profit '+rs(d.totals.operating_profit)+' · Cashflow '+rs(d.totals.cashflow)+' · Received '+rs(d.totals.received)+' · Purchase '+rs(d.totals.purchase)+'</p><p>CGST '+rs(d.totals.cgst)+' SGST '+rs(d.totals.sgst)+' IGST '+rs(d.totals.igst)+'</p><h3>Received from</h3>'+Object.entries(d.received_by).map(([k,v])=>k+': '+rs(v)+'<br>').join('')+'<h3>Pending from customers</h3>'+Object.entries(d.customer_dues).map(([k,v])=>k+': '+rs(v)+'<br>').join('')+'<h3>Payable to manufacturers</h3>'+Object.entries(d.manufacturer_dues).map(([k,v])=>k+': '+rs(v)+'<br>').join(''));w.document.close();w.print()}
-async function waCA(){let d;try{d=await api('/api/dashboard')}catch(e){app.innerHTML='<div class=card><h2>Connection problem</h2><p class=muted>'+esc(e.message)+'</p><button onclick="render()">Try again</button> <button class=ghost onclick="logout()">Logout</button></div>';return}open('https://wa.me/'+(U.ca_whatsapp||'').replace(/\\D/g,'')+'?text='+encodeURIComponent('CA Report '+(U.firm_name||'')+' GSTIN '+(U.gstin||'Not added')+' Sale '+rs(d.totals.sale)+' Revenue without GST '+rs(d.totals.revenue_taxable)+' COGS '+rs(d.totals.cogs)+' Gross profit '+rs(d.totals.gross_profit)+' Operating profit '+rs(d.totals.operating_profit)+' Cashflow '+rs(d.totals.cashflow)+' Closing stock value '+rs(d.totals.closing_stock_value)))}
-async function setPin(remove){await api('/api/pin','POST',{pin:remove?'':$('newpin').value});U=(await api('/api/me')).user;alert('Done');render()}
-async function backup(){const d=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.download='naiyer-ai-backup.json';a.click()}
+async function requestPlan(plan,cycle){return once('planreq',async()=>{const utr=prompt('Pay by UPI first, then enter the transaction ID (UTR). UTR is required — one payment activates one plan.');if(utr===null)return;try{const d=await api('/api/plan/request','POST',{plan,cycle,utr});alert(d.message)}catch(e){alert(e.message)}})}
+async function sendSupport(){return once('support',async()=>{const m=$('supmsg').value.trim();if(!m){alert('Write the message first');return}try{await api('/api/support','POST',{message:m});window._sup=null;alert('Sent. The NM team will reply here.');render()}catch(e){alert(e.message)}})}
+async function saveBuy(){return once('buy',async()=>{const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}})}
+async function saveSell(){return once('sell',async()=>{const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0 (in More details)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();try{await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo(0,0)}catch(e){alert(e.message)}})}
+async function saveExp(){return once('exp',async()=>{try{DC=null;await api(EDIT&&EDIT.kind==='expenses'?'/api/expenses/'+EDIT.id:'/api/expenses',EDIT&&EDIT.kind==='expenses'?'PUT':'POST',{category:$('cat').value,amount:$('amt').value,payment_method:$('pm').value,note:$('note').value,date:$('date').value,slip_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}})}
+async function viewPhoto(k,id){try{const d=await api('/api/bill-photo?type='+k+'&id='+id);$('ph').innerHTML='<img src="'+esc(d.photo)+'" style="max-width:100%;border-radius:12px">'}catch(e){alert(e.message)}}
+async function saveFirm(){return once('firm',async()=>{try{await api('/api/firm','POST',{firm_name:$('firmname').value,gstin:$('gstin').value,address:$('addr').value,phone:$('fphone').value,ca_name:$('caname').value,ca_whatsapp:$('cawa').value});U=(await api('/api/me')).user;alert('Saved')}catch(e){alert(e.message)}})}
+async function pdf(){const m=$('month').value,d=await api('/api/report?month='+m);const w=open('','_blank');w.document.write('<title>CA Report</title><h1>'+esc(U.firm_name||'NM Enterprises')+'</h1><p>GSTIN: '+esc(U.gstin||'Not added yet')+'<br>'+esc(U.address)+'</p><h2>CA / GST Report '+esc(m)+'</h2><p>Closing stock: '+d.totals.closing_stock_qty+' (value '+rs(d.totals.closing_stock_value)+', weighted-average cost) '+esc(Object.entries(d.stock).map(([k,v])=>k+': '+v).join(', '))+'</p><p>Sale '+rs(d.totals.sale)+' · Revenue without GST '+rs(d.totals.revenue_taxable)+' · COGS '+rs(d.totals.cogs)+' · Gross profit '+rs(d.totals.gross_profit)+' · Expense '+rs(d.totals.expense)+' · Damage/adjustment loss '+rs(d.totals.inventory_loss)+' · Operating profit '+rs(d.totals.operating_profit)+' · Cashflow '+rs(d.totals.cashflow)+' · Received '+rs(d.totals.received)+' · Purchase '+rs(d.totals.purchase)+'</p><p>CGST '+rs(d.totals.cgst)+' SGST '+rs(d.totals.sgst)+' IGST '+rs(d.totals.igst)+'</p><h3>Received from</h3>'+Object.entries(d.received_by).map(([k,v])=>esc(k)+': '+rs(v)+'<br>').join('')+'<h3>Pending from customers</h3>'+Object.entries(d.customer_dues).map(([k,v])=>esc(k)+': '+rs(v)+'<br>').join('')+'<h3>Payable to manufacturers</h3>'+Object.entries(d.manufacturer_dues).map(([k,v])=>esc(k)+': '+rs(v)+'<br>').join(''));w.document.close();w.print()}
+async function waCA(){let d;try{d=await api('/api/dashboard')}catch(e){app.innerHTML='<div class=card><h2>Connection problem</h2><p class=muted>'+esc(e.message)+'</p><button onclick="render()">Try again</button> <button class=ghost onclick="logout()">Logout</button></div>';return}let caNum=(U.ca_whatsapp||'').replace(/\\D/g,'');if(caNum.length===10)caNum='91'+caNum;if(caNum.length<11){alert('Add your CA WhatsApp number first (10-digit number), then tap again.');return}open('https://wa.me/'+caNum+'?text='+encodeURIComponent('CA Report '+(U.firm_name||'')+' GSTIN '+(U.gstin||'Not added')+' Sale '+rs(d.totals.sale)+' Revenue without GST '+rs(d.totals.revenue_taxable)+' COGS '+rs(d.totals.cogs)+' Gross profit '+rs(d.totals.gross_profit)+' Operating profit '+rs(d.totals.operating_profit)+' Cashflow '+rs(d.totals.cashflow)+' Closing stock value '+rs(d.totals.closing_stock_value)))}
+async function setPin(remove){return once('pin',async()=>{try{let current_pin='';if(U&&U.has_pin){current_pin=prompt('Enter your current PIN to '+(remove?'remove':'change')+' it')||'';if(!current_pin)return}await api('/api/pin','POST',{pin:remove?'':$('newpin').value,current_pin});U=(await api('/api/me')).user;alert('Done');render()}catch(e){alert(e.message)}})}
+async function backup(){try{const d=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.download='countervault-backup.json';a.click()}catch(e){alert(e.message)}}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 setTimeout(()=>{const sp=$('splash');if(sp){sp.style.opacity=0;setTimeout(()=>sp.remove(),400)}},900);
 render();
@@ -1397,23 +1535,31 @@ async function render(){const app=$('app');
  +'<div class="card"><h2>Recent Activity</h2><p class="muted">Who is logging in / buying / selling / deleting, and when.</p>'+D.activity.map(a=>'<div class="row"><span>'+esc(a.email||'')+' · '+esc(a.action)+' '+esc(a.detail||'')+'</span><span class="muted">'+esc(String(a.created_at).slice(0,16).replace('T',' '))+'</span></div>').join('')+'</div>'
  +'<button class="ghost" onclick="logout()">Logout</button>';
  renderList();}
-function renderList(){const q=($('q').value||'').toLowerCase();$('list').innerHTML=D.users.filter(u=>!q||(u.email+' '+(u.firm_name||'')).toLowerCase().includes(q)).map(u=>{const st=D.stats[u.id]||{};return '<div class="row"><span><b>'+esc(u.firm_name||'(no firm name)')+'</b><br><span class="muted">'+esc(u.email)+' · '+esc(u.role)+' · joined '+esc(String(u.created_at).slice(0,10))+' · plan <b>'+esc(u.plan||'free')+'</b>'+(u.plan_expires_at?' till '+esc(String(u.plan_expires_at).slice(0,10)):'')+'</span><br><select id="pl'+u.id+'" style="width:auto;padding:6px"><option value="free">Free</option><option value="basic">Basic ₹299</option><option value="pro">Pro ₹599</option><option value="premium">Premium ₹999</option></select> <select id="pc'+u.id+'" style="width:auto;padding:6px"><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select> <button onclick="setPlan('+u.id+')">Set plan</button></span><span class="muted">Purchases '+(st.munshi_purchases||0)+' · Sales '+(st.munshi_sales||0)+' · Expenses '+(st.munshi_expenses||0)+'</span></div>'}).join('')||'<p class="muted">No client found.</p>'}
+function renderList(){const q=($('q').value||'').toLowerCase();$('list').innerHTML=D.users.filter(u=>!q||(u.email+' '+(u.firm_name||'')).toLowerCase().includes(q)).map(u=>{const st=D.stats[u.id]||{};return '<div class="row"><span><b>'+esc(u.firm_name||'(no firm name)')+'</b><br><span class="muted">'+esc(u.email)+' · '+esc(u.role)+' · joined '+esc(String(u.created_at).slice(0,10))+' · plan <b>'+esc(u.plan||'free')+'</b>'+(u.plan_expires_at?' till '+esc(String(u.plan_expires_at).slice(0,10)):'')+'</span><br><select id="pl'+u.id+'" style="width:auto;padding:6px">'+['free','basic','pro','premium'].map(pl=>'<option value="'+pl+'"'+(u.plan===pl?' selected':'')+'>'+({free:'Free',basic:'Basic ₹299',pro:'Pro ₹599',premium:'Premium ₹999'})[pl]+'</option>').join('')+'</select> <select id="pc'+u.id+'" style="width:auto;padding:6px"><option value="monthly"'+(u.plan_cycle!=='yearly'?' selected':'')+'>Monthly</option><option value="yearly"'+(u.plan_cycle==='yearly'?' selected':'')+'>Yearly</option></select> <button onclick="setPlan('+u.id+')">Set plan</button></span><span class="muted">Purchases '+(st.munshi_purchases||0)+' · Sales '+(st.munshi_sales||0)+' · Expenses '+(st.munshi_expenses||0)+'</span></div>'}).join('')||'<p class="muted">No client found.</p>'}
 async function setPlan(id){try{await api('/api/admin/users/'+id+'/plan','POST',{plan:$('pl'+id).value,cycle:$('pc'+id).value});alert('Plan updated');render()}catch(e){alert(e.message)}}
 async function planReq(id,act){const o=(D.plan_requests||[]).find(x=>x.id===id);const msg=act!=='approve'?'Reject this?':(o&&o.method==='razorpay'?'Does this payment show as captured in the Razorpay dashboard? Verified payments activate the plan automatically — approve manually only when the money is clearly visible in the dashboard.':'Has the money come in UPI? Approving will start the plan.');if(!confirm(msg))return;try{await api('/api/admin/plan-requests/'+id+'/'+act,'POST',{});alert('Done');render()}catch(e){alert(e.message)}}
-async function reply(id){const v=$('rep'+id).value.trim();if(!v){alert('Write the reply first');return}await api('/api/admin/support/'+id+'/reply','POST',{reply:v});alert('Reply sent. The client will see it in the app.');render()}
+async function reply(id){const v=$('rep'+id).value.trim();if(!v){alert('Write the reply first');return}try{await api('/api/admin/support/'+id+'/reply','POST',{reply:v});alert('Reply sent. The client will see it in the app.');render()}catch(e){alert(e.message)}}
 async function login(){try{const d=await api('/api/auth/login','POST',{email:$('e').value.trim().toLowerCase(),password:$('p').value});if(d.user.role!=='nm_admin'){alert('This is not an NM admin account.');return}T=d.token;localStorage.atoken=T;render()}catch(e){alert(e.message)}}
-function logout(){localStorage.removeItem('atoken');T='';render()}
+async function logout(){const old=T;T='';D=null;localStorage.removeItem('atoken');render();if(old)try{await fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+old}})}catch(e){}}
 render();
 </script></body></html>
 `;
 const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Contact: contact@nmenterprisesindia.com</p>`;
 export default{async fetch(req,env){try{const url=new URL(req.url);
- if(url.pathname.startsWith('/api/'))return api(req,env,url);
- const stat=(body,type)=>{const et='"'+body.length+'-'+[...body.slice(0,200)].reduce((a,c)=>a+c.charCodeAt(0),0)+'"';if(req.headers.get('If-None-Match')===et)return new Response(null,{status:304,headers:{ETag:et}});return new Response(body,{headers:{'Content-Type':type,'Cache-Control':type.startsWith('text/html')?'no-cache':'public,max-age=300',ETag:et}})};
+ if(url.pathname.startsWith('/api/'))return await api(req,env,url);
+ const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'",'Referrer-Policy':'same-origin','Permissions-Policy':'geolocation=(), microphone=()'};
+ const stat=(body,type)=>{let h=2166136261;for(let i=0;i<body.length;i++){h^=body.charCodeAt(i);h=Math.imul(h,16777619)}
+  const et='"'+body.length+'-'+(h>>>0).toString(16)+'"';
+  if(req.headers.get('If-None-Match')===et)return new Response(null,{status:304,headers:{ETag:et,...secHeaders}});
+  return new Response(body,{headers:{'Content-Type':type,'Cache-Control':type.startsWith('text/html')?'no-cache':'public,max-age=300',ETag:et,...secHeaders}})};
  if(url.pathname==='/admin')return stat(ADMIN,'text/html; charset=utf-8');
  if(url.pathname==='/terms')return stat(TERMS,'text/html; charset=utf-8');
- if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'CounterVault',short_name:'CounterVault',start_url:'/',display:'standalone',background_color:'#f4f6f1',theme_color:'#0e7c72',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json'}});
- if(url.pathname==='/icon.svg')return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#0e7c72"/><circle cx="35" cy="42" r="6" fill="#fff"/><circle cx="65" cy="42" r="6" fill="#fff"/><path d="M30 65 Q50 82 70 65" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>',{headers:{'Content-Type':'image/svg+xml'}});
- if(url.pathname==='/sw.js')return new Response("const C='naiyer-v4';self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.add('/')));self.skipWaiting()});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim()))});self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.pathname.startsWith('/api/'))return;e.respondWith(fetch(e.request).then(n=>{const cl=n.clone();caches.open(C).then(c=>c.put(e.request,cl));return n}).catch(()=>caches.match(e.request)))})",{headers:{'Content-Type':'application/javascript','Cache-Control':'no-cache'}});
- return stat(PAGE,'text/html; charset=utf-8')}catch(e){console.error(e&&e.stack||e);return J({error:'Server error: '+String(e&&e.message||e).slice(0,160)},500)}}};
+ if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'CounterVault',short_name:'CounterVault',start_url:'/',display:'standalone',background_color:'#f4f6f1',theme_color:'#0e7c72',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json',...secHeaders}});
+ if(url.pathname==='/icon.svg')return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#0e7c72"/><circle cx="35" cy="42" r="6" fill="#fff"/><circle cx="65" cy="42" r="6" fill="#fff"/><path d="M30 65 Q50 82 70 65" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>',{headers:{'Content-Type':'image/svg+xml',...secHeaders}});
+ if(url.pathname==='/sw.js')return new Response("const C='countervault-v5';self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.add('/')));self.skipWaiting()});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim()))});self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==location.origin||u.pathname.startsWith('/api/')||u.pathname==='/admin')return;e.respondWith(fetch(e.request).then(n=>{if(n.ok){const cl=n.clone();caches.open(C).then(c=>c.put(e.request,cl))}return n}).catch(()=>caches.match(e.request)))})",{headers:{'Content-Type':'application/javascript','Cache-Control':'no-cache',...secHeaders}});
+ if(url.pathname==='/'||url.pathname==='/index.html')return stat(PAGE,'text/html; charset=utf-8');
+ return new Response('Not found',{status:404,headers:{'Content-Type':'text/plain; charset=utf-8',...secHeaders}});
+ }catch(e){console.error(e&&e.stack||e);
+  if(e&&e.status===413)return J({error:'Request is too large'},413);
+  return J({error:'Server error. Please try again.'},500)}}};
 export {gst,gstFromTotal,hashPw,checkPw};
