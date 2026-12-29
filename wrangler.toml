@@ -6,6 +6,7 @@ workers_dev = true
 [vars]
 BASE_URL = "https://nm-retailer-munshi.nmenterprisessteel.workers.dev"
 ADMIN_EMAIL = "nmenterprisessteel@gmail.com"
+GOOGLE_CLIENT_ID = "626695715934-nmqpbrk86if53ec8m1ueirtacoeasr1m.apps.googleusercontent.com"
 
 [[d1_databases]]
 binding = "DB"
