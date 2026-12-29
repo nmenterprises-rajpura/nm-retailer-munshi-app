@@ -1,4 +1,4 @@
-// NM Naiyer AI Retailer — standalone Cloudflare Worker + D1. Powered by NM Enterprises.
+// CounterVault — retailer/shop app by NM Enterprises, AI inside: Naiyer AI. Powered by NM Enterprises.
 const enc=new TextEncoder();
 async function sha(s){const h=await crypto.subtle.digest('SHA-256',enc.encode(s));return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('')}
 const hex=buf=>[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -27,7 +27,7 @@ const SCHEMA=[
 "CREATE TABLE IF NOT EXISTS munshi_expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,category TEXT NOT NULL,amount REAL NOT NULL,payment_method TEXT DEFAULT 'Cash',note TEXT DEFAULT '',date TEXT NOT NULL,slip_photo TEXT DEFAULT '',created_at TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS munshi_support(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,message TEXT NOT NULL,reply TEXT DEFAULT '',status TEXT DEFAULT 'open',created_at TEXT NOT NULL,replied_at TEXT DEFAULT '')",
 "CREATE TABLE IF NOT EXISTS munshi_activity_log(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,action TEXT,detail TEXT,created_at TEXT NOT NULL)",
-// Inventory transaction ledger (Nexora audit fix, 2026-12-28). One row per stock
+// Inventory transaction ledger (2026-12-28 audit fix). One row per stock
 // movement. ref_type purchase/sale rows are DERIVED from munshi_purchases /
 // munshi_sales and fully recomputed (see recomputeLedger); manual rows
 // (opening/sales_return/purchase_return/damage/adjustment) are user entries
@@ -76,7 +76,7 @@ async function session(env,uid){const t=randToken();await env.DB.prepare('INSERT
 const normEmail=e=>String(e||'').trim().toLowerCase();
 const pub=u=>({id:u.id,email:u.email,role:u.role,firm_name:u.firm_name,gstin:u.gstin,address:u.address,phone:u.phone,ca_name:u.ca_name,ca_whatsapp:u.ca_whatsapp,has_pin:!!u.pin_hash});
 
-// ===== Inventory ledger + weighted-average costing (Nexora audit fix) =====
+// ===== Inventory ledger + weighted-average costing (audit fix) =====
 // Costing method: MOVING WEIGHTED-AVERAGE cost per model.
 //  - Inflows (opening, purchase receipt, sales return, +adjustment) add
 //    qty and value; purchase value = taxable amount (GST excluded: input
@@ -140,8 +140,8 @@ const validQty=(b,def)=>{const q=(b.qty===undefined||b.qty===''||b.qty===null)?d
 
 async function api(req,env,url){
  const db=env.DB,p=url.pathname;await ensureSchema(db);await seedAdmin(env);
- if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Email daalo pehle'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Password daalo pehle'},400);if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);const r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,created_at) VALUES(?,?,?,?,?)').bind(b.email,await hashPw(b.password),'retailer',b.firm_name||'',now()).run();const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
- if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Email daalo pehle'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Password daalo pehle'},400);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash))return J({error:'Wrong email or password. New user? Tap Create account.'},401);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
+ if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Enter your password first'},400);if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);const r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,created_at) VALUES(?,?,?,?,?)').bind(b.email,await hashPw(b.password),'retailer',b.firm_name||'',now()).run();const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
+ if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(!b.password)return J({error:'Enter your password first'},400);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash))return J({error:'Wrong email or password. New user? Tap Create account.'},401);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
  const u=await auth(req,env);if(!u)return J({error:'Login required'},401);
  if(p.startsWith('/api/admin/')){if(u.role!=='nm_admin'){await log(db,u.id,'admin_denied',p);return J({error:'Forbidden'},403)}
    if(p==='/api/admin/overview'){const users=(await db.prepare('SELECT id,email,role,firm_name,phone,created_at FROM munshi_users ORDER BY id DESC').all()).results;
@@ -149,11 +149,11 @@ async function api(req,env,url){
     const support=(await db.prepare("SELECT s.*,u.email,u.firm_name FROM munshi_support s JOIN munshi_users u ON u.id=s.user_id ORDER BY CASE WHEN s.status='open' THEN 0 ELSE 1 END,s.id DESC LIMIT 100").all()).results;
     const activity=(await db.prepare('SELECT a.action,a.detail,a.created_at,u.email FROM munshi_activity_log a LEFT JOIN munshi_users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30').all()).results;
     return J({users,retailers:users.filter(x=>x.role==='retailer').length,stats,support,activity,open_support:support.filter(x=>x.status==='open').length})}
-   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);if(!b.reply)return J({error:'Reply likho pehle'},400);const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(b.reply,now(),+sm[1]).run();await log(db,u.id,'support_reply','ticket '+sm[1]);return J({ok:true,changed:r.meta&&r.meta.changes})}
+   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);if(!b.reply)return J({error:'Write the reply first'},400);const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(b.reply,now(),+sm[1]).run();await log(db,u.id,'support_reply','ticket '+sm[1]);return J({ok:true,changed:r.meta&&r.meta.changes})}
    return J({error:'Not found'},404)}
 
- if(p==='/api/scan-bill'&&req.method==='POST'){const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/[a-z+]+);base64,(.+)$/);if(!m)return J({error:'Photo choose karo pehle'},400);
-  if(!env.AI_API_KEY)return J({ai:false,error:'AI scan abhi connected nahi hai. Photo save ho jayegi, details khud check karke bharo.'},200);
+ if(p==='/api/scan-bill'&&req.method==='POST'){const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/[a-z+]+);base64,(.+)$/);if(!m)return J({error:'Choose a photo first'},400);
+  if(!env.AI_API_KEY)return J({ai:false,error:'AI scan is not connected yet. The photo will be saved; please check and fill the details yourself.'},200);
   const prompt='Extract this Indian GST bill as JSON only, no markdown: {"party_name":"","model":"","qty":0,"taxable":0,"gst_rate":0,"total":0,"paid":0,"hsn":"","bill_no":"","party_gstin":"","date":"YYYY-MM-DD"}. Unknown = empty/0. taxable = value before GST.';
   try{let txt='';
    if((env.AI_PROVIDER||'gemini')==='openai'){const r=await fetch((env.AI_BASE_URL||'https://api.openai.com/v1')+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.AI_API_KEY},body:JSON.stringify({model:env.AI_MODEL||'gpt-4o-mini',messages:[{role:'user',content:[{type:'text',text:prompt},{type:'image_url',image_url:{url:img}}]}],response_format:{type:'json_object'}})});const d=await r.json();if(!r.ok)throw new Error((d.error&&d.error.message)||('AI error '+r.status));txt=d.choices[0].message.content}
@@ -165,8 +165,8 @@ async function api(req,env,url){
  if(p==='/api/pin'&&req.method==='POST'){const b=await bodyJson(req);if(b.pin&&!/^\d{4,6}$/.test(b.pin))return J({error:'PIN must be 4-6 digits'},400);await db.prepare('UPDATE munshi_users SET pin_hash=? WHERE id=?').bind(b.pin?await hashPw(b.pin):'',u.id).run();await log(db,u.id,b.pin?'pin_set':'pin_removed','');return J({ok:true})}
  if(p==='/api/pin/verify'&&req.method==='POST'){const b=await bodyJson(req);return J({ok:!u.pin_hash||await checkPw(b.pin||'',u.pin_hash)})}
  if(p==='/api/manufacturers'){if(req.method==='POST'){const b=await bodyJson(req);if(!b.name)return J({error:'Name required'},400);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,phone,gstin,created_at) VALUES(?,?,?,?,?)').bind(u.id,b.name,b.phone||'',b.gstin||'',now()).run()}return J({manufacturers:(await db.prepare('SELECT * FROM munshi_manufacturers WHERE user_id=? ORDER BY name').bind(u.id).all()).results})}
- if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Model likho pehle'},400);if(qty===null)return J({error:'Qty 0 se zyada honi chahiye'},400);if(num(b.taxable)<0)return J({error:'Amount negative nahi ho sakta'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),(b.bill_photo||'').slice(0,1500000),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'purchase',b.manufacturer+' '+b.model)}return J({purchases:(await db.prepare('SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_purchases WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
- if(p==='/api/sales'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Model likho pehle'},400);if(qty===null)return J({error:'Qty 0 se zyada honi chahiye'},400);if(num(b.taxable)<0||num(b.total_amount)<0)return J({error:'Amount negative nahi ho sakta'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT INTO munshi_sales(user_id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),(b.bill_photo||'').slice(0,1500000),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'sale',b.customer+' '+b.model)}return J({sales:(await db.prepare('SELECT id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_sales WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
+ if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(num(b.taxable)<0)return J({error:'Amount cannot be negative'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),(b.bill_photo||'').slice(0,1500000),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'purchase',b.manufacturer+' '+b.model)}return J({purchases:(await db.prepare('SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_purchases WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
+ if(p==='/api/sales'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(num(b.taxable)<0||num(b.total_amount)<0)return J({error:'Amount cannot be negative'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT INTO munshi_sales(user_id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,bill_photo,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||today(),(b.bill_photo||'').slice(0,1500000),now()).run();await recomputeLedger(db,u.id);await log(db,u.id,'sale',b.customer+' '+b.model)}return J({sales:(await db.prepare('SELECT id,customer,phone,model,qty,taxable,gst_rate,cgst,sgst,igst,total,received,payment_method,hsn,bill_no,party_gstin,date,(bill_photo<>\'\') AS has_photo FROM munshi_sales WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
  if(p==='/api/expenses'){if(req.method==='POST'){const b=await bodyJson(req);await db.prepare('INSERT INTO munshi_expenses(user_id,category,amount,payment_method,note,date,slip_photo,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(u.id,b.category,num(b.amount),b.payment_method||'Cash',b.note||'',b.date||today(),(b.slip_photo||'').slice(0,1500000),now()).run();await log(db,u.id,'expense',b.category)}return J({expenses:(await db.prepare('SELECT id,category,amount,payment_method,note,date,(slip_photo<>\'\') AS has_photo FROM munshi_expenses WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
  const cm=p.match(/^\/api\/(purchases|sales|expenses|manufacturers)\/(\d+)$/);
  if(cm&&(req.method==='PUT'||req.method==='DELETE')){const kind=cm[1],id=+cm[2],tbl='munshi_'+kind;
@@ -174,26 +174,26 @@ async function api(req,env,url){
   if(req.method==='DELETE'){await db.prepare(`DELETE FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).run();if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await log(db,u.id,'delete_'+kind.slice(0,-1),String(id));return J({ok:true,deleted:id})}
   const b=await bodyJson(req);
   if(kind==='manufacturers'){if(!b.name)return J({error:'Name required'},400);await db.prepare('UPDATE munshi_manufacturers SET name=?,phone=?,gstin=? WHERE id=? AND user_id=?').bind(b.name,b.phone||'',b.gstin||'',id,u.id).run();if(b.name!==row.name)await db.prepare('UPDATE munshi_purchases SET manufacturer=? WHERE user_id=? AND manufacturer=?').bind(b.name,u.id,row.name).run()}
-  else if(kind==='purchases'){const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Model likho pehle'},400);if(qty===null)return J({error:'Qty 0 se zyada honi chahiye'},400);if(num(b.taxable)<0)return J({error:'Amount negative nahi ho sakta'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
-  else if(kind==='sales'){const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Model likho pehle'},400);if(qty===null)return J({error:'Qty 0 se zyada honi chahiye'},400);if(num(b.taxable)<0||num(b.total_amount)<0)return J({error:'Amount negative nahi ho sakta'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('UPDATE munshi_sales SET customer=?,phone=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,received=?,payment_method=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
+  else if(kind==='purchases'){const qty=validQty(b,null);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(num(b.taxable)<0)return J({error:'Amount cannot be negative'},400);const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,b.manufacturer,now()).run();await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.manufacturer,b.model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.paid),b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
+  else if(kind==='sales'){const qty=validQty(b,1);if(!String(b.model||'').trim())return J({error:'Write the model first'},400);if(qty===null)return J({error:'Quantity must be more than 0'},400);if(num(b.taxable)<0||num(b.total_amount)<0)return J({error:'Amount cannot be negative'},400);const gt=num(b.total_amount)>0?gstFromTotal(num(b.total_amount),num(b.gst_rate),b.inter_state):null,g=gt||gst(num(b.taxable),num(b.gst_rate),b.inter_state);await db.prepare('UPDATE munshi_sales SET customer=?,phone=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,received=?,payment_method=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(b.customer,b.phone||'',b.model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),b.payment_method||'Cash',b.hsn||'',b.bill_no||'',b.party_gstin||'',b.date||row.date,id,u.id).run()}
   else{await db.prepare('UPDATE munshi_expenses SET category=?,amount=?,payment_method=?,note=?,date=? WHERE id=? AND user_id=?').bind(b.category,num(b.amount),b.payment_method||'Cash',b.note||'',b.date||row.date,id,u.id).run()}
   if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await log(db,u.id,'edit_'+kind.slice(0,-1),String(id));return J({ok:true})}
- if(p==='/api/support'){if(req.method==='POST'){const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Message likho pehle'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
+ if(p==='/api/support'){if(req.method==='POST'){const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Write the message first'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
  if(p==='/api/bill-photo'){const t=url.searchParams.get('type'),id=+url.searchParams.get('id');const tbl=t==='sale'?'munshi_sales':t==='expense'?'munshi_expenses':'munshi_purchases',col=t==='expense'?'slip_photo':'bill_photo';const r=await db.prepare(`SELECT ${col} AS photo FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();return r?J({photo:r.photo}):J({error:'Not found'},404)}
   if(p==='/api/inventory-ledger'){
    const counts=await Promise.all([db.prepare('SELECT COUNT(*) c FROM munshi_purchases WHERE user_id=?').bind(u.id).first(),db.prepare('SELECT COUNT(*) c FROM munshi_sales WHERE user_id=?').bind(u.id).first()]);
    await ensureLedger(db,u.id,counts[0].c,counts[1].c);
    if(req.method==='POST'){const b=await bodyJson(req);const type=String(b.type||'');
-    if(!LEDGER_MANUAL.includes(type))return J({error:'Type galat hai: opening, sales_return, purchase_return, damage ya adjustment'},400);
-    if(!String(b.model||'').trim())return J({error:'Model likho pehle'},400);
+    if(!LEDGER_MANUAL.includes(type))return J({error:'Wrong type: opening, sales_return, purchase_return, damage or adjustment'},400);
+    if(!String(b.model||'').trim())return J({error:'Write the model first'},400);
     const q=num(b.qty);
-    if(type==='adjustment'?(q===0):(q<=0))return J({error:type==='adjustment'?'Adjustment qty 0 nahi ho sakti (+ ya - daalo)':'Qty 0 se zyada honi chahiye'},400);
+    if(type==='adjustment'?(q===0):(q<=0))return J({error:type==='adjustment'?'Adjustment quantity cannot be 0 (enter + or −)':'Qty 0 se zyada honi chahiye'},400);
     const hasCost=b.unit_cost!==undefined&&b.unit_cost!==''&&b.unit_cost!==null;
-    if(type==='opening'&&!hasCost)return J({error:'Opening stock ka per-unit cost daalo (₹0 bhi chalega agar free mila tha)'},400);
-    if(hasCost&&num(b.unit_cost)<0)return J({error:'Unit cost negative nahi ho sakta'},400);
-    if(num(b.amount)<0)return J({error:'Amount negative nahi ho sakta'},400);
-    if(type==='sales_return'&&(b.amount===undefined||b.amount===''||b.amount===null))return J({error:'Customer return ka amount (GST ke bina) daalo, warna profit zyada dikhega'},400);
-    const date=b.date||today();if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return J({error:'Date format YYYY-MM-DD rakho'},400);
+    if(type==='opening'&&!hasCost)return J({error:'Enter the per-unit cost of opening stock (₹0 is fine if it was free)'},400);
+    if(hasCost&&num(b.unit_cost)<0)return J({error:'Unit cost cannot be negative'},400);
+    if(num(b.amount)<0)return J({error:'Amount cannot be negative'},400);
+    if(type==='sales_return'&&(b.amount===undefined||b.amount===''||b.amount===null))return J({error:'Enter the customer return amount (without GST), otherwise profit will look higher than it is'},400);
+    const date=b.date||today();if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return J({error:'Keep the date format YYYY-MM-DD'},400);
     const qd=(type==='purchase_return'||type==='damage')?-Math.abs(q):(type==='adjustment'?q:Math.abs(q));
     const ins=await db.prepare("INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,given_unit_cost,amount,ref_type,date,note,created_at) VALUES(?,?,?,?,?,?,'manual',?,?,?)").bind(u.id,String(b.model).trim(),type,qd,hasCost?num(b.unit_cost):null,num(b.amount),date,String(b.note||'').slice(0,300),now()).run();
     await recomputeLedger(db,u.id);await log(db,u.id,'ledger_'+type,String(b.model).trim()+' '+qd);
@@ -238,7 +238,7 @@ async function api(req,env,url){
   const low=models.filter(x=>x.qty>0&&x.qty<=2),negative=models.filter(x=>x.qty<0),slow=models.filter(x=>x.qty>0&&(x.days_since_sale===null||x.days_since_sale>45));
   const reorder=models.filter(x=>x.qty>=0&&((x.sold_30d>0&&x.cover_days!==null&&x.cover_days<21)||x.qty===0&&x.sold_30d>0)).map(x=>({...x,suggest_qty:Math.max(1,Math.ceil(x.sold_30d/2)-x.qty)}));
   const dueMap={};sal.forEach(x=>{const due=+(x.total-x.received).toFixed(2);if(due>0){const c=dueMap[x.customer]||{customer:x.customer,amount:0,phone:'',oldest:x.date,bills:0};c.amount=+(c.amount+due).toFixed(2);c.bills++;if(x.phone)c.phone=x.phone;if(x.date<c.oldest)c.oldest=x.date;dueMap[x.customer]=c}});
-  const reminders=Object.values(dueMap).map(x=>({...x,days:daysAgo(x.oldest),message:'Namaste '+x.customer+', your pending amount is ₹'+x.amount.toLocaleString('en-IN')+'. Please pay at your convenience. Thank you — '+(u.firm_name||'NM Enterprises')})).sort((a,b)=>b.amount-a.amount);
+  const reminders=Object.values(dueMap).map(x=>({...x,days:daysAgo(x.oldest),message:'Hello '+x.customer+', your pending amount is ₹'+x.amount.toLocaleString('en-IN')+'. Please pay at your convenience. Thank you — '+(u.firm_name||'NM Enterprises')})).sort((a,b)=>b.amount-a.amount);
   const mfrDues=Object.entries(duesM).map(([name,amount])=>({name,amount:+amount.toFixed(2)})).sort((a,b)=>b.amount-a.amount);
   const gstOut=+(sum(sm,'cgst')+sum(sm,'sgst')+sum(sm,'igst')).toFixed(2),gstIn=+(sum(pm,'cgst')+sum(pm,'sgst')+sum(pm,'igst')).toFixed(2);
   const saleTaxable=revenueTaxable,profit=operatingProfit;
@@ -252,8 +252,8 @@ async function api(req,env,url){
   reorder.forEach(x=>alerts.push({level:'amber',title:x.model+' is running low',detail:'Stock '+x.qty+', sold '+x.sold_30d+' in the last 30 days. Order about '+x.suggest_qty+' more.',view:'buy'}));
   slow.forEach(x=>alerts.push({level:'amber',title:x.model+' is slow-moving',detail:'Stock '+x.qty+' (about ₹'+x.stock_value.toLocaleString('en-IN')+'), '+(x.days_since_sale===null?'no sale yet':'last sale '+x.days_since_sale+' day(s) ago')+'. Show it in offers/catalogue.',view:'sell'}));
   if(profit<0)alerts.push({level:'red',title:'Operating profit is negative this month',detail:'Operating profit ₹'+profit.toLocaleString('en-IN')+' (gross ₹'+grossProfit.toLocaleString('en-IN')+') — check expenses, damage and sale rates.',view:'expense'});
-  if(costMissing)alerts.push({level:'amber',title:'Cost missing for '+costMissing+' sale(s)',detail:'Un sales se pehle stock/purchase entry nahi mili, isliye unka COGS ₹0 gina hai — profit zyada dikh sakta hai. Opening stock ya purchase entry daalo.',view:'stock'});
-  if(returnsInMonth)alerts.push({level:'amber',title:'Return entry hai is month',detail:'Stock aur profit me return gin liya hai, lekin GST credit note ka hisaab CA se confirm karo — GST estimate abhi bills par hai.',view:'report'});
+  if(costMissing)alerts.push({level:'amber',title:'Cost missing for '+costMissing+' sale(s)',detail:'No stock/purchase entry was found before those sales, so their cost is counted as ₹0 — profit may look higher. Add opening stock or a purchase entry.',view:'stock'});
+  if(returnsInMonth)alerts.push({level:'amber',title:'Return entry this month',detail:'Returns are counted in stock and profit, but confirm the GST credit note with your CA — the GST estimate is on bills for now.',view:'report'});
   if(!alerts.length)alerts.push({level:'green',title:'Everything looks fine',detail:'No big problem found in dues, stock or profit.',view:'home'});
   const topModel=models.slice().sort((a,b)=>b.sold_30d-a.sold_30d)[0]||null;
   const summary='Naiyer AI summary ('+month+') — Sale ₹'+sum(sm,'total').toLocaleString('en-IN')+' (without GST ₹'+revenueTaxable.toLocaleString('en-IN')+'), COGS ₹'+cogs.toLocaleString('en-IN')+', Gross profit ₹'+grossProfit.toLocaleString('en-IN')+', Operating profit ₹'+profit.toLocaleString('en-IN')+', Cashflow ₹'+cashflow.toLocaleString('en-IN')+', Received ₹'+sum(sm,'received').toLocaleString('en-IN')+', Customer dues ₹'+totalDue.toLocaleString('en-IN')+', Stock '+Object.values(stock).reduce((a,b)=>a+b,0)+' (value ₹'+stockValueTotal.toLocaleString('en-IN')+'), estimated GST payable ₹'+Math.max(gstOut-gstIn,0).toLocaleString('en-IN')+' (confirm with your CA).';
@@ -263,7 +263,7 @@ async function api(req,env,url){
  if(p==='/api/backup'){const t=async q=>(await db.prepare(q).bind(u.id).all()).results;return J({firm:pub(u),manufacturers:await t('SELECT * FROM munshi_manufacturers WHERE user_id=?'),purchases:await t('SELECT * FROM munshi_purchases WHERE user_id=?'),sales:await t('SELECT * FROM munshi_sales WHERE user_id=?'),expenses:await t('SELECT * FROM munshi_expenses WHERE user_id=?'),inventory_ledger:await t('SELECT * FROM munshi_inventory_ledger WHERE user_id=? ORDER BY seq')})}
  return J({error:'Not found'},404);
 }
-const PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Naiyer AI — Retailer</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0e7c72"><style>
+const PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CounterVault — Powered by NM Enterprises</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0e7c72"><style>
 :root{--bg:#f4f6f1;--paper:#fffdf8;--ink:#16233f;--mut:#5d6b82;--line:#e3e8dc;--teal:#0e7c72;--teal2:#12a594;--coral:#ff6a4d;--coral2:#ff8a5c;--violet:#6d5df6;--violet2:#9b7bff;--sun:#ffc53d;--mint:#dff3ec;--peach:#ffe7dc;--lav:#e9e5ff;--spring:cubic-bezier(.22,1.36,.36,1);--ease:cubic-bezier(.22,1,.36,1)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:radial-gradient(700px 420px at 90% -5%,#ffe7dc 0,transparent 60%),radial-gradient(650px 420px at -10% 20%,#dff3ec 0,transparent 55%),var(--bg);color:var(--ink);line-height:1.5;overflow-x:hidden}
 #splash{position:fixed;inset:0;background:linear-gradient(160deg,#fffdf8,#dff3ec 55%,#e9e5ff);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:200;transition:opacity .5s}
@@ -333,24 +333,186 @@ details.more[open] summary{margin-bottom:8px}
 .success{background:var(--mint);border:1.5px solid #9fd8c6;border-radius:22px;padding:18px;margin:12px 0;animation:pop .55s var(--spring) both}
 @keyframes pop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}
 .wabtn{background:linear-gradient(150deg,#25c05e,#128c4a)!important;box-shadow:0 16px 34px rgba(18,140,74,.32)!important}
+
+/* ===== IronVault jaisa proper interface (2026-12-29) ===== */
+.brandTile{width:46px;height:46px;flex:0 0 46px;border-radius:15px;display:flex;align-items:center;justify-content:center;background:linear-gradient(145deg,var(--teal2),var(--teal) 55%,var(--violet));color:#fff;font-size:21px;box-shadow:0 12px 26px rgba(14,124,114,.28)}
+.brandName{font-size:18px;font-weight:900;letter-spacing:.2px;line-height:1.1}
+.brandSub{font-size:12px;color:var(--mut)}
+.burger{width:44px;height:44px;flex:0 0 44px;border-radius:14px;padding:0;font-size:19px;display:flex;align-items:center;justify-content:center}
+#lang{width:auto;margin:0;padding:9px 10px;border-radius:99px;font-size:13px;font-weight:800}
+.loaderBar{width:min(240px,70vw);height:8px;border-radius:99px;background:var(--mint);overflow:hidden;margin-top:22px}
+.loaderBar i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,var(--teal2),var(--violet),var(--coral));animation:loaderSlide 1.1s var(--ease) infinite}
+@keyframes loaderSlide{0%{transform:translateX(-110%)}100%{transform:translateX(240%)}}
+#drawer button.navItem{display:flex;align-items:center;gap:12px;padding:10px 12px;margin:3px 0;border:1px solid transparent;border-radius:16px;transition:transform .35s var(--spring),background .25s,color .25s}
+#drawer button.navItem .ico{width:38px;height:38px;flex:0 0 38px;border-radius:13px;display:flex;align-items:center;justify-content:center;background:var(--mint);color:var(--teal);font-size:17px}
+#drawer button.navItem:nth-child(3n+2) .ico{background:var(--lav);color:var(--violet)}
+#drawer button.navItem:nth-child(3n) .ico{background:var(--peach);color:#c93a1e}
+#drawer button.navItem.active{background:var(--mint);border-color:#bfe6da;color:var(--teal);box-shadow:inset 4px 0 0 var(--teal)}
+#drawer button.navItem:hover{transform:translateX(3px)}
+.drawerFirm{font-weight:900;font-size:19px;letter-spacing:-.3px;margin:14px 4px 2px}
+.drawerFoot{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.greet{padding:18px 18px 6px}
+.greetSmall{font-size:20px;color:var(--mut)}
+.greet h1{margin:2px 0 4px;font-size:40px;font-weight:850;letter-spacing:-1.1px;line-height:1.05}
+.greetSub{color:var(--teal);font-size:16px;font-weight:700}
+.heroCard{position:relative;overflow:hidden;border-radius:28px;padding:26px;margin:14px;color:#fff;background:linear-gradient(140deg,var(--teal2),var(--teal) 60%,#0a5f58);box-shadow:0 24px 50px rgba(14,124,114,.30);animation:rise .6s var(--ease) both}
+.heroCircle{position:absolute;right:-46px;top:-58px;width:190px;height:190px;border-radius:50%;border:26px solid rgba(255,255,255,.18);pointer-events:none}
+.heroLabel{position:relative;font-size:12.5px;font-weight:850;letter-spacing:1.8px;opacity:.92}
+.heroAmt{position:relative;font-size:54px;font-weight:850;letter-spacing:-1.6px;line-height:1.1;margin:6px 0 10px}
+.heroRow{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:650;flex-wrap:wrap}
+.heroPill{background:#fff;color:var(--teal);border-radius:99px;padding:12px 22px;font-size:15px;box-shadow:0 10px 24px rgba(10,95,88,.25);white-space:nowrap}
+.heroNote{position:relative;margin-top:12px;font-size:13px;font-weight:600;opacity:.9}
+.bigbtn small{display:block;font-size:13px;font-weight:650;opacity:.92;margin-top:3px}
+.sectionHead{font-size:21px;letter-spacing:-.4px;margin:22px 18px 2px}
+.dueRow{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid #eef1e7}
+.dueRow:last-child{border-bottom:0}
+.avatar{width:46px;height:46px;flex:0 0 46px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff;background:linear-gradient(145deg,var(--coral2),var(--coral));box-shadow:0 10px 22px rgba(255,106,77,.26)}
+.dueRow:nth-child(3n+2) .avatar{background:linear-gradient(145deg,var(--violet2),var(--violet))}
+.dueRow:nth-child(3n) .avatar{background:linear-gradient(145deg,var(--teal2),var(--teal))}
+.dueRow .grow{flex:1;min-width:0}
+.chartHead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.chartHead b{font-size:20px;letter-spacing:-.4px}
+.chartTotal{color:var(--teal);font-size:20px;font-weight:900}
+.barCol{display:flex;flex-direction:column;align-items:center;gap:8px;flex:1;justify-content:flex-end;height:100%}
+.barCol .bar{width:min(38px,100%);flex:none}
+.barCol span{color:var(--mut);font-size:12.5px;font-weight:700}
+.loginCard{max-width:440px;margin:34px auto;padding:30px 26px;border-radius:28px}
+.loginCard button{width:100%;margin:6px 0;padding:15px}
+@media(min-width:641px) and (max-width:899px){main{max-width:760px}.greet h1{font-size:44px}.heroAmt{font-size:60px}}
+@media(max-width:560px){.greet h1{font-size:34px}.heroAmt{font-size:44px}.brandSub{display:none}.brandName{font-size:16px}}
+
+
+/* ===== Retailer apni pehchan: navy-indigo + amber counter-dukaan (2026-12-29) =====
+   Gym app (cream/teal/coral) se bilkul alag. Black-gold nahi. */
+:root{--bg:#eceef6;--paper:#ffffff;--ink:#141b34;--mut:#5b6480;--line:#dde1ee;
+--teal:#232a5e;--teal2:#3b4390;--coral:#f59e0b;--coral2:#fbbf24;--violet:#4f46e5;--violet2:#818cf8;
+--sun:#f59e0b;--mint:#e3e6f5;--peach:#fef3c7;--lav:#e0e7ff;--navy:#141b34;--navy2:#232a5e;--amber:#f59e0b;--amber2:#fbbf24}
+body{background:linear-gradient(180deg,#e3e6f5 0,#eceef6 240px,#eceef6 100%);color:var(--ink)}
+#splash{background:linear-gradient(165deg,#eef0fa,#e0e7ff 55%,#fef3c7)}
+.face{background:linear-gradient(145deg,var(--navy2),var(--navy) 55%,#0b1026);box-shadow:0 24px 48px rgba(20,27,52,.35),inset 0 -6px 0 var(--amber)}
+header{background:linear-gradient(120deg,var(--navy),var(--navy2));color:#fff;border-bottom:3px solid var(--amber);padding:12px 14px}
+.brandTile{background:linear-gradient(145deg,var(--amber2),var(--amber));color:var(--navy);box-shadow:0 10px 22px rgba(245,158,11,.35)}
+.brandSub{color:#aab3d6}
+header .burger{background:rgba(255,255,255,.1);color:#fff;border:1.5px solid rgba(255,255,255,.25);box-shadow:none}
+#lang{background:rgba(255,255,255,.12);color:#fff;border:1.5px solid rgba(255,255,255,.3)}
+#lang option{color:var(--ink)}
+button{background:linear-gradient(145deg,var(--teal2),var(--teal));box-shadow:0 10px 24px rgba(35,42,94,.30)}
+button.ghost{background:#fff;color:var(--navy2);border:1.5px solid var(--line)}
+input:focus,select:focus{outline:2px solid var(--amber)}
+.card{border-radius:18px;border:1px solid var(--line);border-top:4px solid var(--navy2);box-shadow:0 12px 28px rgba(20,27,52,.08)}
+.big{color:var(--navy2)}
+.hero{background:linear-gradient(150deg,var(--navy2),var(--navy))}
+.ai-card{background:linear-gradient(160deg,#fffbeb,#fef3c7);color:var(--ink);border:1.5px solid #fcd34d;box-shadow:0 16px 36px rgba(245,158,11,.22)}
+.ai-card .muted{color:#92600a}
+.stat{border-radius:16px;background:#fff;border-top:4px solid var(--navy2)}
+.s-mint{background:#fff;border-top-color:var(--navy2)}.s-peach{background:#fff;border-top-color:var(--amber)}
+.s-lav{background:#fff;border-top-color:var(--violet)}.s-sun{background:#fff;border-top-color:#b45309}
+.bar{background:linear-gradient(180deg,var(--violet2),var(--navy2));box-shadow:0 8px 18px rgba(35,42,94,.22);border-radius:7px 7px 3px 3px}
+.bar.hot{background:linear-gradient(180deg,var(--amber2),var(--amber));box-shadow:0 10px 20px rgba(245,158,11,.35)}
+.chartTotal{color:#b45309}
+.chip.sel{background:var(--navy2);border-color:var(--navy2)}
+.liveline{background:#eef0fa;border-color:#c7cdf0}
+details.more summary{color:var(--navy2)}
+#drawer{background:#fff}
+#drawer button.navItem .ico{background:#fef3c7;color:#b45309}
+#drawer button.navItem:nth-child(3n+2) .ico{background:#e0e7ff;color:var(--navy2)}
+#drawer button.navItem:nth-child(3n) .ico{background:#e3e6f5;color:var(--violet)}
+#drawer button.navItem.active{background:#eef0fa;border-color:#c7cdf0;color:var(--navy2);box-shadow:inset 4px 0 0 var(--amber)}
+.drawerLabel{font-size:11.5px;font-weight:900;letter-spacing:2px;color:var(--mut);margin:18px 6px 6px;text-transform:uppercase}
+.scorewords{color:var(--ink)}
+.success{background:#ecfdf5;border-color:#6ee7b7}
+.spinner{border-color:#e0e7ff;border-top-color:var(--navy2)}
+.loaderBar{background:#e0e7ff}.loaderBar i{background:linear-gradient(90deg,var(--navy2),var(--violet),var(--amber))}
+.loginCard{border-top:6px solid var(--amber)}
+/* Hisaab strip — dukaan counter wala upar ka band */
+.hisaab{margin:0 0 4px;padding:20px 18px 18px;color:#fff;background:linear-gradient(135deg,var(--navy) 0,var(--navy2) 70%,#313a7d 100%);border-bottom:4px solid var(--amber);position:relative;overflow:hidden;animation:rise .55s var(--ease) both}
+.hisaab:before{content:"";position:absolute;right:-70px;top:-90px;width:230px;height:230px;border-radius:50%;border:30px solid rgba(245,158,11,.16);pointer-events:none}
+.hisaab .firm{position:relative;font-size:13px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;color:var(--amber2)}
+.hisaab h1{position:relative;margin:3px 0 14px;font-size:27px;font-weight:850;letter-spacing:-.5px}
+.hisaabGrid{position:relative;display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px}
+.hisaabGrid div{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:11px 12px;min-width:0}
+.hisaabGrid small{display:block;font-size:11px;font-weight:800;letter-spacing:1.2px;color:#aab3d6;text-transform:uppercase}
+.hisaabGrid b{display:block;font-size:21px;letter-spacing:-.4px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hisaabGrid .amberNum{color:var(--amber2)}
+/* Roz ke bade button — sabse upar */
+.actionGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px}
+.actBtn{border-radius:20px;padding:22px 14px;text-align:left;font-size:19px;line-height:1.2;transition:transform .45s var(--spring),box-shadow .45s}
+.actBtn span{display:block;font-size:29px;margin-bottom:7px}
+.actBtn small{display:block;font-size:13px;font-weight:650;opacity:.9;margin-top:3px}
+.actBtn:active{transform:scale(.95)}
+.actBill{background:linear-gradient(150deg,var(--amber2),var(--amber) 65%,#d97706);color:var(--navy);box-shadow:0 20px 40px rgba(245,158,11,.38)}
+.actStock{background:linear-gradient(150deg,var(--teal2),var(--navy2) 65%,var(--navy));color:#fff;box-shadow:0 20px 40px rgba(35,42,94,.38)}
+.actDues{background:#fff;color:var(--navy2);border:2px solid #c7cdf0;box-shadow:0 14px 30px rgba(20,27,52,.10);padding:17px 14px;font-size:17px}
+.actAi{background:linear-gradient(150deg,#fffbeb,#fef3c7);color:var(--ink);border:2px solid #fcd34d;box-shadow:0 14px 30px rgba(245,158,11,.20);padding:17px 14px;font-size:17px}
+.actDues span,.actAi span{font-size:24px}
+.sectionHead{font-size:13px;font-weight:900;letter-spacing:2px;text-transform:uppercase;color:var(--navy2);margin:22px 18px 4px;display:flex;align-items:center;gap:10px}
+.sectionHead:after{content:"";flex:1;height:2px;background:linear-gradient(90deg,var(--amber),transparent)}
+.row{border-bottom:1.5px dashed #e6e9f4}
+.avatar{background:linear-gradient(145deg,var(--amber2),var(--amber));color:var(--navy);box-shadow:0 10px 22px rgba(245,158,11,.30)}
+.dueRow:nth-child(3n+2) .avatar{background:linear-gradient(145deg,var(--violet2),var(--violet));color:#fff}
+.dueRow:nth-child(3n) .avatar{background:linear-gradient(145deg,var(--teal2),var(--navy2));color:#fff}
+/* Neeche navigation — gym ki floating pill se alag, poori chaudi counter bar + beech me bada Bill button */
+#bottomnav{left:0;right:0;bottom:0;border-radius:0;border:0;border-top:1.5px solid var(--line);background:rgba(255,255,255,.97);grid-template-columns:repeat(5,1fr);padding:6px 6px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -14px 36px rgba(20,27,52,.14)}
+#bottomnav .navind{display:none}
+#bottomnav button{color:var(--mut);border-radius:14px;padding:7px 2px;font-size:11.5px}
+#bottomnav button.active{color:var(--navy2)}
+#bottomnav button.active:after{content:"";display:block;width:22px;height:4px;border-radius:99px;background:var(--amber);margin:3px auto 0}
+#bottomnav button.centerBill{color:var(--navy);font-weight:900}
+#bottomnav button.centerBill span{width:54px;height:54px;margin:-26px auto 2px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:25px;background:linear-gradient(150deg,var(--amber2),var(--amber));color:var(--navy);border:4px solid #fff;box-shadow:0 16px 32px rgba(245,158,11,.45);transition:transform .45s var(--spring)}
+#bottomnav button.centerBill:active span{transform:scale(.9)}
+main{padding-bottom:104px}
+@media(min-width:900px){#bottomnav{display:none!important}main{padding-bottom:40px}.hisaab{border-radius:0 0 24px 24px}}
+@media(max-width:560px){.hisaab h1{font-size:23px}.hisaabGrid b{font-size:17px}.actBtn{font-size:17px;padding:19px 12px}}
+
+
+/* ===== Naiyer AI chat ===== */
+#aiPanel{display:flex;flex-direction:column}
+.chatMsgs{overflow-y:auto;max-height:44dvh;display:flex;flex-direction:column;gap:8px;padding:8px 2px;scroll-behavior:smooth}
+.bubble{max-width:88%;padding:11px 14px;border-radius:18px;font-size:15px;line-height:1.5;white-space:pre-wrap;animation:rise .4s var(--spring) both}
+.bubble.me{align-self:flex-end;background:linear-gradient(145deg,var(--navy2),var(--navy));color:#fff;border-bottom-right-radius:5px}
+.bubble.ai{align-self:flex-start;background:#eef0fa;border:1px solid #d8ddf2;border-bottom-left-radius:5px}
+.bubble .undoBtn{margin-top:9px;background:#fff;color:var(--navy2);border:1.5px solid #c7cdf0;box-shadow:none;padding:8px 16px;font-size:13.5px}
+.chatChips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chatChips button{background:#fff;color:var(--navy2);border:1.5px solid #c7cdf0;box-shadow:none;padding:8px 13px;font-size:13px}
+.chatRow{display:flex;gap:9px;align-items:center;padding-top:10px;border-top:1.5px solid var(--line)}
+.chatRow input{flex:1;margin:0;border-radius:99px;padding:14px 17px;font-size:16px}
+.chatRow button{flex:0 0 auto;width:52px;height:52px;border-radius:50%;padding:0;font-size:20px;background:linear-gradient(150deg,var(--amber2),var(--amber));color:var(--navy);box-shadow:0 14px 28px rgba(245,158,11,.4)}
+.confirmCard{align-self:stretch;background:#fffbeb;border:2px solid #fcd34d;border-radius:18px;padding:15px 16px;animation:pop .45s var(--spring) both}
+.confirmCard b{display:block;margin-bottom:5px}
+.confirmCard .rowBtns{display:flex;gap:9px;margin-top:12px}
+.confirmCard .rowBtns button{flex:1;padding:13px}
+.typing{display:inline-flex;gap:5px;padding:13px 16px}
+.typing i{width:8px;height:8px;border-radius:50%;background:var(--navy2);animation:tp 1s infinite}
+.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+@keyframes tp{0%,100%{transform:translateY(0);opacity:.4}50%{transform:translateY(-5px);opacity:1}}
+
+.brandName{white-space:nowrap;font-size:16.5px}
+.hisaabBox small{white-space:nowrap;font-size:9.5px;letter-spacing:.05em}
+@media(max-width:430px){.brandSub{display:none}header select{max-width:104px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
 @media(max-width:560px){.grid{grid-template-columns:1fr 1fr}.big{font-size:34px}.card{margin:12px;padding:18px}}
 </style></head><body>
-<div id="splash"><div class="face">◉‿◉</div><h1>Naiyer AI</h1><p class="muted">Powered by NM Enterprises</p><div class="spinner"></div><p class="muted">Loading…</p></div>
-<header><button class="ghost" onclick="toggleDrawer()">☰</button><b id="title">Naiyer AI</b><span style="flex:1"></span><select id="lang" style="width:auto;margin:0" onchange="setLang(this.value)"><option value="en">English</option><option value="hi">Hindi</option><option value="hing">Hinglish</option><option value="pa">Punjabi</option></select></header>
-<nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px">◉‿◉</div><h3>Naiyer AI</h3><div id="menu"></div></nav>
+<div id="splash"><div class="face">◉‿◉</div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
+<header><button class="ghost burger" onclick="toggleDrawer()" aria-label="Menu">☰</button><div class="brandTile">◉‿◉</div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" onchange="setLang(this.value)"><option value="en">English</option><option value="hi">Hindi</option><option value="hing">Hinglish</option><option value="pa">Punjabi</option></select></header>
+<nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px">◉‿◉</div><div class="drawerFirm" id="drawerName">CounterVault</div><div class="muted" style="margin:0 4px 14px">Powered by NM Enterprises</div><div id="menu"></div></nav>
 <div id="scrim" onclick="closeDrawer()"></div><main id="app"></main><nav id="bottomnav"></nav><div id="aiSheet" onclick="if(event.target===this)closeAi()"><div id="aiPanel"></div></div>
 <script>setTimeout(function(){var s=document.getElementById('splash');if(s){s.style.opacity=0;setTimeout(function(){s.remove()},400)}},2500)</script>
 <script>
 let T=localStorage.token||'',U=null,view='home',EDIT=null,DC=null,DCt=0,MC=null,LANG=localStorage.lang||'en',locked=false,lastAct=Date.now(),PREFILL_MODEL='',LAST_BILL=null;
 const L={en:{ai:'Naiyer AI',home:'Home',buy:'Stock In',sell:'Make Bill',bill:'Bill',expense:'Expense',whatsapp:'Dues',bills:'Bills',report:'Report',security:'Security',support:'Help / Support',stock:'Stock',login:'Login',register:'Create account',makeBill:'Make Bill',stockIn:'Stock In',customer:'Customer name',model:'Model',totalAmt:'Total amount ₹',received:'Received ₹',balance:'Balance',moreDetails:'More details',saveBill:'Save Bill',lowStock:'Low stock',toCollect:'To collect',toPay:'To pay',stockLeft:'Stock left',grossProfit:'Gross profit',operatingProfit:'Operating profit',cashflow:'Cashflow',stockValue:'Stock value'},
-hi:{ai:'मुंशी AI',home:'होम',buy:'माल आया',sell:'बिल बनाएं',bill:'बिल',expense:'खर्च',whatsapp:'लेना-देना',bills:'बिल',report:'रिपोर्ट',security:'सुरक्षा',support:'मदद',stock:'स्टॉक',login:'लॉगिन',register:'खाता बनाएं',makeBill:'बिल बनाएं',stockIn:'माल आया',customer:'ग्राहक का नाम',model:'मॉडल',totalAmt:'कुल कीमत ₹',received:'मिला ₹',balance:'बचा',moreDetails:'और जानकारी',saveBill:'बिल सेव करें',lowStock:'कम स्टॉक',toCollect:'लेना है',toPay:'देना है',stockLeft:'बचा स्टॉक',grossProfit:'सकल लाभ',operatingProfit:'परिचालन लाभ',cashflow:'नकद प्रवाह',stockValue:'स्टॉक मूल्य'},
+hi:{ai:'Naiyer AI',home:'होम',buy:'माल आया',sell:'बिल बनाएं',bill:'बिल',expense:'खर्च',whatsapp:'लेना-देना',bills:'बिल',report:'रिपोर्ट',security:'सुरक्षा',support:'मदद',stock:'स्टॉक',login:'लॉगिन',register:'खाता बनाएं',makeBill:'बिल बनाएं',stockIn:'माल आया',customer:'ग्राहक का नाम',model:'मॉडल',totalAmt:'कुल कीमत ₹',received:'मिला ₹',balance:'बचा',moreDetails:'और जानकारी',saveBill:'बिल सेव करें',lowStock:'कम स्टॉक',toCollect:'लेना है',toPay:'देना है',stockLeft:'बचा स्टॉक',grossProfit:'सकल लाभ',operatingProfit:'परिचालन लाभ',cashflow:'नकद प्रवाह',stockValue:'स्टॉक मूल्य'},
 hing:{ai:'Naiyer AI',home:'Home',buy:'Maal Aaya',sell:'Bill Banao',bill:'Bill',expense:'Kharcha',whatsapp:'Lena-Dena',bills:'Bill',report:'Report',security:'Security',support:'Help / Support',stock:'Stock',login:'Login',register:'Account Banao',makeBill:'Bill Banao',stockIn:'Maal Aaya',customer:'Customer naam',model:'Model',totalAmt:'Kul keemat ₹',received:'Kitna mila ₹',balance:'Bacha',moreDetails:'Aur details',saveBill:'Bill Save Karo',lowStock:'Kam stock',toCollect:'Lena hai',toPay:'Dena hai',stockLeft:'Stock bacha',grossProfit:'Gross profit',operatingProfit:'Operating profit',cashflow:'Cashflow',stockValue:'Stock value'},
-pa:{ai:'ਮੁਨਸ਼ੀ AI',home:'ਘਰ',buy:'ਮਾਲ ਆਇਆ',sell:'ਬਿੱਲ ਬਣਾਓ',bill:'ਬਿੱਲ',expense:'ਖਰਚ',whatsapp:'ਲੈਣ-ਦੇਣ',bills:'ਬਿੱਲ',report:'ਰਿਪੋਰਟ',security:'ਸੁਰੱਖਿਆ',support:'ਮਦਦ',stock:'ਸਟਾਕ',login:'ਲਾਗਿਨ',register:'ਖਾਤਾ ਬਣਾਓ',makeBill:'ਬਿੱਲ ਬਣਾਓ',stockIn:'ਮਾਲ ਆਇਆ',customer:'ਗਾਹਕ ਦਾ ਨਾਮ',model:'ਮਾਡਲ',totalAmt:'ਕੁੱਲ ਕੀਮਤ ₹',received:'ਮਿਲਿਆ ₹',balance:'ਬਾਕੀ',moreDetails:'ਹੋਰ ਜਾਣਕਾਰੀ',saveBill:'ਬਿੱਲ ਸੇਵ ਕਰੋ',lowStock:'ਘੱਟ ਸਟਾਕ',toCollect:'ਲੈਣਾ ਹੈ',toPay:'ਦੇਣਾ ਹੈ',stockLeft:'ਬਚਿਆ ਸਟਾਕ',grossProfit:'ਕੁੱਲ ਮੁਨਾਫ਼ਾ',operatingProfit:'ਸੰਚਾਲਨ ਮੁਨਾਫ਼ਾ',cashflow:'ਨਕਦ ਪ੍ਰਵਾਹ',stockValue:'ਸਟਾਕ ਮੁੱਲ'}};
+pa:{ai:'Naiyer AI',home:'ਘਰ',buy:'ਮਾਲ ਆਇਆ',sell:'ਬਿੱਲ ਬਣਾਓ',bill:'ਬਿੱਲ',expense:'ਖਰਚ',whatsapp:'ਲੈਣ-ਦੇਣ',bills:'ਬਿੱਲ',report:'ਰਿਪੋਰਟ',security:'ਸੁਰੱਖਿਆ',support:'ਮਦਦ',stock:'ਸਟਾਕ',login:'ਲਾਗਿਨ',register:'ਖਾਤਾ ਬਣਾਓ',makeBill:'ਬਿੱਲ ਬਣਾਓ',stockIn:'ਮਾਲ ਆਇਆ',customer:'ਗਾਹਕ ਦਾ ਨਾਮ',model:'ਮਾਡਲ',totalAmt:'ਕੁੱਲ ਕੀਮਤ ₹',received:'ਮਿਲਿਆ ₹',balance:'ਬਾਕੀ',moreDetails:'ਹੋਰ ਜਾਣਕਾਰੀ',saveBill:'ਬਿੱਲ ਸੇਵ ਕਰੋ',lowStock:'ਘੱਟ ਸਟਾਕ',toCollect:'ਲੈਣਾ ਹੈ',toPay:'ਦੇਣਾ ਹੈ',stockLeft:'ਬਚਿਆ ਸਟਾਕ',grossProfit:'ਕੁੱਲ ਮੁਨਾਫ਼ਾ',operatingProfit:'ਸੰਚਾਲਨ ਮੁਨਾਫ਼ਾ',cashflow:'ਨਕਦ ਪ੍ਰਵਾਹ',stockValue:'ਸਟਾਕ ਮੁੱਲ'}};
 const t=k=>(L[LANG]||L.en)[k]||L.en[k]||k, $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])), rs=n=>'₹'+Number(n||0).toLocaleString('en-IN');
+const APP_NAME='CounterVault'; /* product name (finalised 2026-12-29); AI inside is Naiyer AI */
+function applyBrand(){document.title=APP_NAME;['title','drawerName','splashName'].forEach(i=>{const e=$(i);if(e)e.textContent=APP_NAME})}applyBrand();
 function setLang(v){LANG=v;localStorage.lang=v;render()}
-async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Internet check karke phir try karo.')}const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('Server error '+r.status+'. Phir try karo.'));return d}
-function menu(){$('menu').innerHTML=['home','sell','buy','stock','whatsapp','ai','expense','bills','report','security','support'].map(v=>'<button onclick="go(\\''+v+'\\')">'+t(v)+'</button>').join('')+'<button onclick="lock()">🔒 Lock</button><button onclick="logout()">Logout</button>'}
+async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('Server error '+r.status+'. Phir try karo.'));return d}
+function menu(){const icons={home:'⌂',sell:'🧾',buy:'📦',stock:'▦',whatsapp:'💬',ai:'✦',expense:'₹',bills:'🗂️',report:'📄',security:'🔒',support:'❓'};
+ const item=v=>'<button class="navItem'+(view===v?' active':'')+'" onclick="go(\\''+v+'\\')"><span class=ico>'+icons[v]+'</span>'+t(v)+'</button>';
+ $('menu').innerHTML='<div class=drawerLabel>Daily work</div>'+['home','sell','buy','stock','whatsapp','ai'].map(item).join('')
+ +'<div class=drawerLabel>Everything else</div>'+['expense','bills','report','security','support'].map(item).join('')
+ +'<div class=drawerFoot><button class=navItem onclick="lock()"><span class=ico>🔒</span>Lock</button><button class=navItem onclick="logout()"><span class=ico>↩</span>Logout</button></div>'}
 function skeleton(){return '<div class=skel><div style="width:45%"></div><div style="width:85%;height:52px"></div><div style="width:70%"></div><div style="width:60%"></div></div><div class=skel><div style="width:55%"></div><div style="width:90%">'+'</div></div>'}
 function go(v){view=v;closeDrawer();closeAi();if(T&&!DC)$('app').innerHTML=skeleton();render()}
 function sellModel(m){PREFILL_MODEL=m||'';LAST_BILL=null;go('sell')}
@@ -359,7 +521,7 @@ function logout(){localStorage.removeItem('token');T='';U=null;render()}
 function lock(){if(U&&U.has_pin){locked=true;render()}}
 setInterval(()=>{if(U&&U.has_pin&&Date.now()-lastAct>5*60e3)lock()},30000);addEventListener('click',()=>lastAct=Date.now());
 async function photo(input){const f=input.files[0];if(!f)return'';try{const bmp=await createImageBitmap(f);const sc=Math.min(1,1200/Math.max(bmp.width,bmp.height));const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.8)}catch(e){return await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(f)})}}
-async function scanBill(kind){const img=await photo($('photo'));if(!img){alert('Pehle bill photo choose karo');return}const b=$('scanbtn');b.textContent='AI padh raha hai…';try{const d=await api('/api/scan-bill','POST',{image:img});if(!d.ai){alert(d.error);return}const f=d.fields||{};const set=(id,v)=>{const el=$(id);if(el&&v!==undefined&&v!==''&&v!==0)el.value=v};
+async function scanBill(kind){const img=await photo($('photo'));if(!img){alert('Choose the bill photo first');return}const b=$('scanbtn');b.textContent='AI is reading…';try{const d=await api('/api/scan-bill','POST',{image:img});if(!d.ai){alert(d.error);return}const f=d.fields||{};const set=(id,v)=>{const el=$(id);if(el&&v!==undefined&&v!==''&&v!==0)el.value=v};
 if(kind==='buy'){if(f.party_name){const sel=$('mfr');let found=[...sel.options].some(o=>o.value===f.party_name);if(found)sel.value=f.party_name;else{sel.value='__new';mfrNew();$('mfrname').value=f.party_name}}set('paid',f.paid||f.total)}else{set('cust',f.party_name);set('received',f.paid||'');set('totalamt',f.total||(f.taxable?Math.round(f.taxable*(1+(f.gst_rate||18)/100)*100)/100:''))}
 set('model',f.model);set('qty',f.qty);set('taxable',f.taxable);set('rate',f.gst_rate);set('hsn',f.hsn);set('billno',f.bill_no);set('pgstin',f.party_gstin);set('date',f.date);const md=document.querySelector('details.more');if(md)md.open=true;if(kind==='sell')liveCalc();alert('AI filled it — please check before saving.')}catch(e){alert(e.message)}finally{b.textContent='🤖 AI Scan Bill'}}
 function rowBtns(kind,x){return ' <button class=ghost data-k="'+kind+'" data-id="'+x.id+'" onclick="editRow(this.dataset.k,+this.dataset.id)">✏️ Edit</button> <button class=ghost style="background:#fee2e2;color:#991b1b" data-k="'+kind+'" data-id="'+x.id+'" onclick="delRow(this.dataset.k,+this.dataset.id)">🗑 Delete</button>'}
@@ -367,10 +529,10 @@ window._rows={};
 
 function toggleDrawer(){const o=$('drawer').classList.toggle('open');$('scrim').classList.toggle('show',o)}
 function closeDrawer(){$('drawer').classList.remove('open');$('scrim').classList.remove('show')}
-function bottomNav(){const nav=$('bottomnav');const items=[['home','⌂','home'],['sell','₹','bill'],['stock','▦','stock'],['whatsapp','◉','whatsapp']];
+function bottomNav(){const nav=$('bottomnav');const items=[['home','⌂','home'],['stock','▦','stock'],['sell','🧾','bill'],['whatsapp','💬','whatsapp'],['ai','✦','ai']];
  if(!T||locked){nav.style.display='none';return}
  nav.style.display='';
- if(window._navLang!==LANG||!nav.querySelector('.navind')){window._navLang=LANG;nav.innerHTML='<span class=navind></span>'+items.map(x=>'<button data-v="'+x[0]+'" onclick="go(\\''+x[0]+'\\')"><span>'+x[1]+'</span>'+t(x[2])+'</button>').join('')}
+ if(window._navLang!==LANG||!nav.querySelector('.navind')){window._navLang=LANG;nav.innerHTML='<span class=navind></span>'+items.map(x=>'<button data-v="'+x[0]+'" class="'+(x[0]==='sell'?'centerBill':'')+'" onclick="'+(x[0]==='ai'?'openAi()':'go(\\''+x[0]+'\\')')+'"><span>'+x[1]+'</span>'+t(x[2])+'</button>').join('')}
  const idx=items.findIndex(x=>x[0]===view);const ind=nav.querySelector('.navind');
  if(ind){ind.style.opacity=idx<0?'0':'1';if(idx>=0)ind.style.transform='translateX('+(idx*100)+'%)'}
  nav.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.v===view))}
@@ -391,16 +553,204 @@ function aiHtml(d,full){const a=d.ai||{};const w=scoreWords(a);const acts=[];
  +'<div class="grid"><div class="stat s-mint">'+t('grossProfit')+' (month)<b>'+rs(a.gross_profit)+'</b><span class="muted">Sale without GST − cost of sold stock</span></div><div class="stat s-peach">'+t('operatingProfit')+'<b>'+rs(a.operating_profit)+'</b><span class="muted">After expenses &amp; damage</span></div><div class="stat s-lav">'+t('cashflow')+' (month)<b>'+rs(a.cashflow)+'</b><span class="muted">Cash in − cash out</span></div><div class="stat s-sun">GST estimate payable<b>'+rs(gstNet)+'</b><span class="muted">Confirm with CA</span></div></div>'
  +(full?'<h3>Alerts</h3>'+(alerts||'<p class=muted>All good.</p>')+'<h3>Customer dues — reminder ready</h3>'+rems+'<h3>Reorder list</h3>'+reo+'<h3>Slow stock</h3>'+slow+'<h3>Month summary</h3><p>'+esc(a.summary||'')+'</p><button onclick="copySummary()">Copy Summary</button> <button class="ghost" onclick="go(\\'report\\')">Open CA Report</button>':'<button style="width:100%;margin-top:14px" onclick="closeAi();go(\\'ai\\')">Open Full Naiyer AI</button>')
  +'<p class="muted" style="font-size:12.5px">'+esc(a.note||'')+' Bill photo scan is in Make Bill / Stock In; if the AI key is connected it fills details, you check before saving.</p>'}
-function openAi(){if(!T)return;if(!DC){go('ai');return}$('aiPanel').innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><b>✦ Naiyer AI</b><button class="ghost" onclick="closeAi()">Close ✕</button></div>'+aiHtml(DC,false);$('aiSheet').classList.add('show')}
+
+/*CHAT-BRAIN-START*/
+/* Naiyer AI chat brain — pure logic, answers/actions from real app data.
+   Simple work happens instantly (with Undo); money/WhatsApp work needs
+   Confirm. Commands are understood in English and Hinglish; replies are
+   in English (app default language). */
+function chatBrain(text,ctx){
+ const raw=String(text||'').trim(),low=raw.toLowerCase();
+ const fmt=n=>'₹'+Math.round(Number(n||0)).toLocaleString('en-IN');
+ const nums=[];let m;const re=/(\\d[\\d,]*\\.?\\d*)\\s*(k|hazaar|hazar|lakh)?\\b/g;
+ while((m=re.exec(low))){let v=parseFloat(m[1].replace(/,/g,''));if(m[2]==='k'||m[2]==='hazaar'||m[2]==='hazar')v*=1000;if(m[2]==='lakh')v*=100000;nums.push(v)}
+ const models=Object.keys(ctx.stock||{});
+ const matchModel=()=>{const exact=models.filter(x=>low.includes(x.toLowerCase()));if(exact.length===1)return{model:exact[0]};
+  if(exact.length>1)return{options:exact};
+  const scored=models.map(x=>({x,sc:x.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>2&&low.includes(w)).length})).filter(o=>o.sc>0).sort((a,b)=>b.sc-a.sc);
+  if(!scored.length)return{};
+  if(scored.length>1&&scored[0].sc===scored[1].sc)return{options:scored.filter(o=>o.sc===scored[0].sc).map(o=>o.x)};
+  return{model:scored[0].x}};
+ const customers=ctx.customers||[];
+ const matchCustomer=()=>{const exact=customers.filter(x=>low.includes(x.toLowerCase()));if(exact.length)return exact[0];
+  const first=customers.filter(x=>low.includes(x.toLowerCase().split(' ')[0]));return first.length===1?first[0]:null};
+ const help='Here is what I can do:\\n• Questions: "today’s sale?", "how much dues?", "stock left?", "low stock?", "this month profit?", "Suresh balance?"\\n• Instant work (Undo available): "add 5 Almirah 3 Door", "remove 2 stock", "set GST rate 12", "firm name NM Steel House"\\n• After your Confirm: make a bill, payment entry, purchase from manufacturer, WhatsApp reminder.\\nI cannot change the app code/design myself — I can change data and settings. Hinglish commands also work.';
+ if(!raw)return{reply:'Type something — for example "today’s sale?" or "add 5 almirah".'};
+ if(/help|kya kar sakte|kya-kya|commands/.test(low))return{reply:help};
+ /* number change */
+ const phoneM=low.match(/(\\d{10})\\b/);
+ if(/number|phone|whatsapp number/.test(low)&&phoneM&&/kar do|badal|change|set/.test(low)){
+  const cust=matchCustomer();if(!cust)return{reply:'Whose number should I change? Write the customer name too — for example "set Suresh number '+phoneM[1]+'".'};
+  const sale=(ctx.sales||[]).find(x=>x.customer===cust);
+  if(!sale)return{reply:'No bill found for '+cust+', so there is nowhere to save the number.'};
+  return{reply:'',action:{kind:'custphone',customer:cust,phone:phoneM[1],saleId:sale.id,oldPhone:sale.phone||''},confirm:false,summary:cust+' number set to '+phoneM[1]+'.'}}
+ /* firm name */
+ if(/(firm|dukaan|shop).*(naam|name)/.test(low)&&/kar do|badal|change|rakho|set|to/.test(low)){
+  const name=raw.replace(/.*?(naam|name)\\s+(to\\s+)?/i,'').replace(/\\s*(kar do|badal do|change kar do|rakho)\\s*$/i,'').trim();
+  if(name.length<2)return{reply:'What should the new name be? For example "firm name NM Steel House".'};
+  return{reply:'',action:{kind:'firmname',name},confirm:false,summary:'Firm name set to "'+name+'".'}}
+ /* GST rate */
+ if(/gst/.test(low)&&/rate/.test(low)&&/kar|badal|set|change/.test(low)){
+  const rate=nums.find(n=>n>=0&&n<=28);
+  if(rate===undefined)return{reply:'What GST rate? Write a number between 0 and 28 — for example "set GST rate 12".'};
+  return{reply:'',action:{kind:'gstrate',rate},confirm:false,summary:'New bills will use GST rate '+rate+'%.'}}
+ /* WhatsApp reminder — goes outside, Confirm first */
+ if(/reminder|yaad dila|whatsapp.*(bhej|kar|send)/.test(low)){
+  const cust=matchCustomer();
+  const rem=cust?(ctx.reminders||[]).find(x=>x.customer===cust):(ctx.reminders||[])[0];
+  if(!rem)return{reply:cust?cust+' has no dues pending, no reminder needed.':'Nobody has dues pending right now.'};
+  if(!rem.phone)return{reply:rem.customer+' WhatsApp number is not saved. Give the number first — "set '+rem.customer+' number 98XXXXXXXX" — then I will prepare the reminder.'};
+  return{reply:'',action:{kind:'reminder',customer:rem.customer,amount:rem.amount,phone:rem.phone,message:rem.message},confirm:true,summary:'WhatsApp dues reminder for '+rem.customer+' ('+fmt(rem.amount)+') is ready. Tap Confirm — WhatsApp will open and you tap send.'}}
+ /* payment received — money work, Confirm first */
+ if(/(mila|mil gaya|payment aaya|received|jama|vasool)/.test(low)&&!/bill/.test(low)){
+  const cust=matchCustomer();const amt=nums.filter(n=>n>=10).sort((a,b)=>b-a)[0];
+  if(!cust)return{reply:'Payment received from which customer? Write the name — for example "received 5000 from Suresh".'};
+  if(!amt)return{reply:'How much was received from '+cust+'? Write the amount — for example "received 5000 from '+cust+'".'};
+  const due=(ctx.dues||{})[cust]||0;
+  if(due<=0)return{reply:cust+' has no dues pending. Payment entry not made — is the name correct?'};
+  if(amt>due)return{reply:cust+' dues are only '+fmt(due)+', you wrote '+fmt(amt)+'. Extra entry not made — write the correct amount.'};
+  const sale=(ctx.sales||[]).filter(x=>x.customer===cust&&x.total>x.received).sort((a,b)=>String(a.date).localeCompare(String(b.date)))[0];
+  return{reply:'',action:{kind:'payment',customer:cust,amount:amt,saleId:sale.id,newReceived:Math.min(sale.total,sale.received+amt)},confirm:true,summary:'Payment entry of '+fmt(amt)+' from '+cust+' is ready. Remaining dues will be '+fmt(due-amt)+'. Tap Confirm to save.'}}
+ /* bill — money work, Confirm first */
+ if(/bill|becha|sell/.test(low)&&/banao|bana|kar do|becha|sell|make|create/.test(low)){
+  const mm=matchModel();const cust=matchCustomer()||((raw.match(/^(.+?)\\s+ko\\s/i)||[])[1]||'').trim()
+   ||((raw.match(/\\bfor\\s+([A-Za-z ]+?)(?:\\s+\\d|\\s*$)/i)||[])[1]||'').trim();
+  const recM=low.match(/(\\d[\\d,]*)\\s*(mila|received|advance)/);const received=recM?parseFloat(recM[1].replace(/,/g,'')):0;
+  const amounts=nums.filter(n=>n>=100&&n!==received);const total=amounts.sort((a,b)=>b-a)[0];
+  const qtyM=low.match(/(\\d+)\\s*(piece|pcs|qty|almirah)/);const qty=qtyM?parseInt(qtyM[1]):1;
+  if(mm.options)return{reply:'Which almirah/model bill should I make?',options:mm.options.map(o=>({label:o,text:'make bill '+o+' '+(total||'')+(cust?' for '+cust:'')+(received?', '+received+' received':'')}))};
+  if(!mm.model)return{reply:'Which model was sold? Write the model name — for example "make bill Almirah 2 Door 23600 for Suresh".'};
+  if(!cust||cust.length<2)return{reply:'Bill in whose name? Write the customer name — for example "make bill '+mm.model+' '+(total||23600)+' for Suresh".'};
+  if(!total)return{reply:'Bill of how much? Write the total amount — for example "make bill '+mm.model+' 23600 for '+cust+'".'};
+  if(received>total)return{reply:'Received amount ('+fmt(received)+') is more than the bill. Write the correct amount; bill not made.'};
+  return{reply:'',action:{kind:'bill',customer:cust,model:mm.model,qty,total,received},confirm:true,summary:'Bill is ready: '+cust+' · '+mm.model+' ×'+qty+' · Total '+fmt(total)+' · Received '+fmt(received)+' · Balance '+fmt(total-received)+'. Tap Confirm to save the bill.'}}
+ /* purchase from manufacturer — money work, Confirm first */
+ if(/maal aaya|purchase|manufacturer se|stock in/.test(low)){
+  const mm=matchModel();const qtyM=low.match(/(\\d+)\\s*(piece|pcs|qty|almirah)/);const qty=qtyM?parseInt(qtyM[1]):null;
+  const amounts=nums.filter(n=>n>=100);const total=amounts.sort((a,b)=>b-a)[0];
+  const mfr=(ctx.manufacturers||[]).find(x=>low.includes(x.toLowerCase()));
+  if(mm.options)return{reply:'Which model has come?',options:mm.options.map(o=>({label:o,text:'purchase '+o+' '+(qty||'')+' piece '+(total||'')}))};
+  if(!mm.model||!qty||!total)return{reply:'Write the full detail — for example "purchase Almirah 3 Door 5 piece 59000 from Balaji". Model, quantity and total amount are needed.'};
+  if(!mfr)return{reply:'From which manufacturer? Write the name — '+(ctx.manufacturers&&ctx.manufacturers.length?'saved names: '+ctx.manufacturers.join(', '):'for example "from Balaji"')};
+  return{reply:'',action:{kind:'purchase',manufacturer:mfr,model:mm.model,qty,total},confirm:true,summary:'Purchase entry is ready: '+mfr+' · '+mm.model+' ×'+qty+' · Total '+fmt(total)+' (including GST). Tap Confirm to increase stock and add the amount payable to the manufacturer.'}}
+ /* stock add — simple, instant + Undo */
+ if(/add|jodo|jod do|badha|plus/.test(low)){
+  const mm=matchModel();const qty=nums.filter(n=>n>0&&n<=1000)[0];
+  if(!qty)return{reply:'Add how many? For example "add 5 almirah".'};
+  if(mm.options)return{reply:'Add '+qty+' of which almirah?',options:mm.options.map(o=>({label:o,text:'add '+qty+' '+o}))};
+  if(!mm.model)return{reply:'Add which model? Write the name — for example "add 5 Almirah 3 Door".'};
+  return{reply:'',action:{kind:'stockadd',model:mm.model,qty},confirm:false,summary:'Done ✓ Added '+qty+' × '+mm.model+' to stock. Stock is now '+((ctx.stock[mm.model]||0)+qty)+'.'}}
+ /* stock remove / damage — simple, instant + Undo */
+ if(/kam kar|ghata|minus|damage|toot|kharab|remove|reduce/.test(low)){
+  const mm=matchModel();const qty=nums.filter(n=>n>0&&n<=1000)[0];
+  if(!qty)return{reply:'Remove how many? For example "remove 2 Almirah 2 Door".'};
+  if(mm.options)return{reply:'Remove '+qty+' of which almirah?',options:mm.options.map(o=>({label:o,text:'remove '+qty+' '+o}))};
+  if(!mm.model)return{reply:'Remove which model? Write the name.'};
+  if((ctx.stock[mm.model]||0)<qty)return{reply:mm.model+' stock is only '+(ctx.stock[mm.model]||0)+', cannot remove '+qty+'. Nothing was changed.'};
+  return{reply:'',action:{kind:'stockkam',model:mm.model,qty},confirm:false,summary:'Done ✓ Removed '+qty+' × '+mm.model+' from stock. Stock is now '+((ctx.stock[mm.model]||0)-qty)+'.'}}
+ /* questions answered from real data */
+ const cust=matchCustomer();
+ if(cust&&/balance|baki|dues|lena|kitna/.test(low)){const due=(ctx.dues||{})[cust]||0;
+  return{reply:due>0?cust+' has '+fmt(due)+' dues pending. To send a reminder, say "send reminder to '+cust+'".':cust+' has nothing pending. Account is clear.'}}
+ if(/aaj.*sale|today.*sale|aaj kitna becha/.test(low))return{reply:'Today’s sale is '+fmt(ctx.todaySale)+'. This month’s total sale is '+fmt(ctx.monthSale)+', received '+fmt(ctx.received)+'.'};
+ if(/low stock|kam stock|khatam/.test(low)){const lowL=ctx.low||[];
+  return{reply:lowL.length?'Low stock: '+lowL.map(x=>x.model+' ('+x.qty+' left)').join(', ')+'. Tell me to order and I will prepare the purchase entry.':'No model is in low stock.'}}
+ if(/stock/.test(low)){const mm=matchModel();
+  if(mm.model)return{reply:mm.model+' stock left: '+(ctx.stock[mm.model]||0)+'.'};
+  if(mm.options)return{reply:'Stock of which almirah?',options:mm.options.map(o=>({label:o,text:o+' stock?'}))};
+  return{reply:'Total stock is '+ctx.stockLeft+', value about '+fmt(ctx.stockValue)+'. Model-wise: '+models.map(x=>x+' '+(ctx.stock[x]||0)).join(', ')+'.'}}
+ if(/dues|baki|lena hai|udhaar/.test(low)){const list=Object.entries(ctx.dues||{}).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]);
+  return{reply:list.length?'Total '+fmt(list.reduce((a,x)=>a+x[1],0))+' to collect:\\n'+list.map(x=>'• '+x[0]+' — '+fmt(x[1])).join('\\n')+'\\nFor a reminder, say "send reminder to '+list[0][0]+'".':'Nobody has dues pending. Account is clear.'}}
+ if(/profit|munafa|kamai/.test(low))return{reply:'This month gross profit is '+fmt(ctx.grossProfit)+', operating profit after expenses is '+fmt(ctx.operatingProfit)+'. Cashflow is '+fmt(ctx.cashflow)+'.'};
+ if(/dena hai|manufacturer.*(dena|baki)|to pay/.test(low))return{reply:'Total payable to manufacturers: '+fmt(ctx.toPay)+'.'};
+ if(/gst/.test(low))return{reply:'GST payable this month may be about '+fmt(ctx.gstNet)+' (estimate — confirm with your CA). To change the rate, say "set GST rate 12".'};
+ if(/month.*sale|mahine.*sale|kul sale/.test(low))return{reply:'This month’s sale is '+fmt(ctx.monthSale)+', of which '+fmt(ctx.received)+' has been received.'};
+ if(/best|zyada bik/.test(low))return{reply:ctx.topModel?'Best seller right now: '+ctx.topModel+'.':'Sales data is still low; I will tell the best seller later.'};
+ return{reply:'This work cannot be done from chat yet, and I will not guess and spoil your data.\\n\\n'+help};
+}
+/*CHAT-BRAIN-END*/
+function chatCtx(){const d=DC||{},a=d.ai||{},daily=a.daily_sales||[];
+ return{todaySale:daily.length?daily[daily.length-1].sale:0,monthSale:(d.totals||{}).sale,received:(d.totals||{}).received,
+ grossProfit:(d.totals||{}).gross_profit,operatingProfit:(d.totals||{}).operating_profit,cashflow:(d.totals||{}).cashflow,
+ gstNet:Math.max(((a.gst||{}).net_payable_estimate)||0,0),stock:d.stock||{},stockLeft:d.stock_left,stockValue:d.stock_value,
+ dues:d.customer_dues||{},reminders:a.reminders||[],low:(a.low_stock||[]),toPay:Object.values(d.manufacturer_dues||{}).reduce((x,y)=>x+y,0),
+ topModel:a.top_model?a.top_model.model:null,sales:d.sales||[],
+ customers:[...new Set((d.sales||[]).map(x=>x.customer))],
+ manufacturers:[...new Set([...(MC||[]).map(x=>x.name),...(d.purchases||[]).map(x=>x.manufacturer)])]}}
+function chatBubble(text,who){const box=$('chatMsgs');if(!box)return null;const div=document.createElement('div');div.className='bubble '+who;div.textContent=text;box.appendChild(div);box.scrollTop=box.scrollHeight;return div}
+async function chatRefresh(){try{DC=await api('/api/dashboard');DCt=Date.now()}catch(e){}render()}
+async function chatExec(act){
+ const todayIso=new Date().toISOString().slice(0,10);
+ if(act.kind==='stockadd'||act.kind==='stockkam'){const q=act.kind==='stockadd'?act.qty:-act.qty;
+  const r=await api('/api/inventory-ledger','POST',{type:'adjustment',model:act.model,qty:q,date:todayIso,note:'Naiyer AI chat'});
+  return{undo:async()=>{await api('/api/inventory-ledger/'+r.entry.id,'DELETE')}}}
+ if(act.kind==='gstrate'){const old=localStorage.defaultGst;localStorage.defaultGst=act.rate;
+  return{undo:async()=>{if(old===undefined)localStorage.removeItem('defaultGst');else localStorage.defaultGst=old}}}
+ if(act.kind==='firmname'){const old=U.firm_name;
+  await api('/api/firm','POST',{firm_name:act.name,gstin:U.gstin||'',address:U.address||'',phone:U.phone||'',ca_name:U.ca_name||'',ca_whatsapp:U.ca_whatsapp||''});
+  U=(await api('/api/me')).user;
+  return{undo:async()=>{await api('/api/firm','POST',{firm_name:old,gstin:U.gstin||'',address:U.address||'',phone:U.phone||'',ca_name:U.ca_name||'',ca_whatsapp:U.ca_whatsapp||''});U=(await api('/api/me')).user}}}
+ if(act.kind==='custphone'){const row=(DC.sales||[]).find(x=>x.id===act.saleId);
+  const put=phone=>api('/api/sales/'+act.saleId,'PUT',{customer:row.customer,phone,model:row.model,qty:row.qty,taxable:row.taxable,gst_rate:row.gst_rate,inter_state:row.igst>0,received:row.received,payment_method:row.payment_method,hsn:row.hsn,bill_no:row.bill_no,party_gstin:row.party_gstin,date:row.date});
+  await put(act.phone);return{undo:async()=>{await put(act.oldPhone)}}}
+ if(act.kind==='bill'){const rate=parseFloat(localStorage.defaultGst||18);
+  await api('/api/sales','POST',{customer:act.customer,phone:'',model:act.model,qty:act.qty,total_amount:act.total,taxable:Math.round(act.total/(1+rate/100)*100)/100,gst_rate:rate,received:act.received,payment_method:'Cash',date:todayIso});
+  return{msg:'Bill saved ✓ '+act.customer+' · '+act.model+' · '+rs(act.total)+'. Balance '+rs(act.total-act.received)+' added to dues.'}}
+ if(act.kind==='purchase'){const rate=parseFloat(localStorage.defaultGst||18);
+  await api('/api/purchases','POST',{manufacturer:act.manufacturer,model:act.model,qty:act.qty,taxable:Math.round(act.total/(1+rate/100)*100)/100,gst_rate:rate,paid:0,date:todayIso});
+  return{msg:'Purchase saved ✓ '+act.model+' ×'+act.qty+' added to stock.'}}
+ if(act.kind==='payment'){const row=(DC.sales||[]).find(x=>x.id===act.saleId);
+  await api('/api/sales/'+act.saleId,'PUT',{customer:row.customer,phone:row.phone,model:row.model,qty:row.qty,taxable:row.taxable,gst_rate:row.gst_rate,inter_state:row.igst>0,received:act.newReceived,payment_method:row.payment_method,hsn:row.hsn,bill_no:row.bill_no,party_gstin:row.party_gstin,date:row.date});
+  return{msg:'Payment entry saved ✓ '+act.customer+' payment of '+rs(act.amount)+' recorded.'}}
+ if(act.kind==='reminder'){window.open(waLink(act.phone,act.message),'_blank');
+  return{msg:'WhatsApp has opened — you tap send. I have not sent anything myself.'}}
+ return{msg:'Ho gaya ✓'}}
+async function chatDoAction(res){
+ const box=$('chatMsgs');
+ if(res.confirm){window._chatPending=res;
+  const card=document.createElement('div');card.className='confirmCard';
+  card.innerHTML='<b>Please confirm</b>'+esc(res.summary)+'<div class=rowBtns><button onclick="chatConfirm()">✓ Confirm</button><button class=ghost onclick="chatCancel(this)">Cancel</button></div>';
+  box.appendChild(card);box.scrollTop=box.scrollHeight;return}
+ try{const out=await chatExec(res.action);await chatRefresh();
+  const b=chatBubble(res.summary,'ai');
+  if(out.undo&&b){window._chatUndo=out.undo;const btn=document.createElement('button');btn.className='undoBtn';btn.textContent='↩ Undo';
+   btn.onclick=async()=>{btn.disabled=true;try{await window._chatUndo();await chatRefresh();chatBubble('Undone ✓ Back to how it was.','ai')}catch(e){chatBubble('Undo failed: '+e.message,'ai')}};
+   b.appendChild(document.createElement('br'));b.appendChild(btn)}
+ }catch(e){chatBubble('Nahi hua: '+e.message+' Kuch save nahi hua.','ai')}}
+async function chatConfirm(){const res=window._chatPending;if(!res)return;window._chatPending=null;
+ document.querySelectorAll('.confirmCard').forEach(c=>c.remove());
+ try{const out=await chatExec(res.action);await chatRefresh();chatBubble(out.msg||'Ho gaya ✓','ai')}
+ catch(e){chatBubble('Nahi hua: '+e.message+' Kuch save nahi hua.','ai')}}
+function chatCancel(btn){window._chatPending=null;btn.closest('.confirmCard').remove();chatBubble('Okay, cancelled. Nothing was saved.','ai')}
+function chatSend(text){const inp=$('chatInput');const msg=(text!==undefined?text:inp.value).trim();if(!msg)return;
+ if(inp)inp.value='';chatBubble(msg,'me');
+ const box=$('chatMsgs');const tp=document.createElement('div');tp.className='bubble ai typing';tp.innerHTML='<i></i><i></i><i></i>';box.appendChild(tp);box.scrollTop=box.scrollHeight;
+ setTimeout(()=>{tp.remove();const res=chatBrain(msg,chatCtx());
+  if(res.reply)chatBubble(res.reply,'ai');
+  if(res.options&&res.options.length){const row=document.createElement('div');row.className='chatChips';
+   res.options.forEach(o=>{const b=document.createElement('button');b.textContent=o.label;b.onclick=()=>chatSend(o.text);row.appendChild(b)});
+   box.appendChild(row);box.scrollTop=box.scrollHeight}
+  if(res.action)chatDoAction(res)},450)}
+
+function openAi(){if(!T)return;if(!DC){go('ai');return}
+ $('aiPanel').innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:19px">✦ Naiyer AI</b><button class="ghost" onclick="closeAi()">Close ✕</button></div>'
+ +'<div class=chatMsgs id=chatMsgs></div>'
+ +'<div class=chatChips>'+['Today’s sale?','How much dues?','Low stock?','This month profit?','Make a bill','Help'].map(c=>'<button onclick="chatSend(this.textContent)">'+c+'</button>').join('')+'</div>'
+ +'<div class=chatRow><input id=chatInput placeholder="Type — for example: add 5 almirah" autocomplete=off onkeydown="if(event.key===\\'Enter\\')chatSend()"><button onclick="chatSend()" aria-label="Send">➤</button></div>'
+ +'<details class=more style="margin-top:14px"><summary>Today’s work — full list ▾</summary>'+aiHtml(DC,false)+'</details>';
+ $('aiSheet').classList.add('show');
+ const a=DC.ai||{};const w=scoreWords(a);
+ chatBubble('Hello! I am Naiyer AI. '+w.t+' — '+w.d+'\\nType and I will do it: "add 5 almirah" happens instantly (Undo available); bill/payment/WhatsApp ask Confirm first.','ai');
+ setTimeout(()=>{const i=$('chatInput');if(i&&matchMedia('(hover:hover)').matches)i.focus()},350)}
 function closeAi(){$('aiSheet').classList.remove('show')}
-async function copySummary(){try{await navigator.clipboard.writeText((DC&&DC.ai&&DC.ai.summary)||'');alert('Summary copy ho gaya')}catch(e){alert((DC&&DC.ai&&DC.ai.summary)||'')}}
+async function copySummary(){try{await navigator.clipboard.writeText((DC&&DC.ai&&DC.ai.summary)||'');alert('Summary copied')}catch(e){alert((DC&&DC.ai&&DC.ai.summary)||'')}}
 addEventListener('pointermove',e=>{const el=e.target.closest&&e.target.closest('.tilt');document.querySelectorAll('.tilt').forEach(x=>{if(x!==el)x.style.transform=''});if(!el||matchMedia('(hover:none)').matches)return;const r=el.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;el.style.transform='perspective(800px) rotateY('+(x*7)+'deg) rotateX('+(-y*7)+'deg) translateY(-2px)'});
 function pickModel(m){const el=$('model');if(el)el.value=m;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('sel',c.dataset.m===m))}
 function liveCalc(){const tot=parseFloat(($('totalamt')||{}).value)||0,rec=parseFloat(($('received')||{}).value)||0;if($('liveTotal'))$('liveTotal').textContent=rs(tot);if($('liveRec'))$('liveRec').textContent=rs(rec);if($('liveBal'))$('liveBal').textContent=rs(Math.max(tot-rec,0))}
 function qtyBadge(v){return '<span class="qtybadge '+(v<=1?'red':v<=2?'amber':'ok')+'">'+v+(v<=2?' · low':'')+'</span>'}
 function filterStock(q){q=String(q||'').toLowerCase();document.querySelectorAll('.stockrow').forEach(r=>r.style.display=r.dataset.m.toLowerCase().includes(q)?'':'none')}
 async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app');
- if(!T){app.innerHTML='<div class=card style="max-width:420px;margin:40px auto;padding:28px;border-radius:20px;box-shadow:0 12px 40px rgba(14,124,114,.15)"><div class=face style="width:72px;height:72px;font-size:34px;margin:auto">◉‿◉</div><h2 style="text-align:center">Naiyer AI</h2><p class=muted style="text-align:center">Retailer Login · Powered by NM Enterprises</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder=Password><input id=firm placeholder="Firm name (new account)"><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';return}
+ if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder=Password><input id=firm placeholder="Firm name (new account)"><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';return}
  try{if(!U)U=(await api('/api/me')).user}catch(e){logout();return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button onclick="unlock()">Unlock</button></div>';return}
  let d=DC;const fresh=DC&&Date.now()-DCt<60000;
@@ -411,18 +761,19 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   const lowModels=Object.entries(d.stock).filter(([k,v])=>v<=2).sort((x,y)=>x[1]-y[1]);
   const collect=Object.values(d.customer_dues).reduce((x,y)=>x+y,0),pay=Object.values(d.manufacturer_dues).reduce((x,y)=>x+y,0);
   const todaySale=daily.length?daily[daily.length-1].sale:0;
-  app.innerHTML='<div style="padding:14px 16px 0"><div class="muted">Namaste, '+esc((U&&U.firm_name)||'Retailer')+'</div><div style="font-size:15px;font-weight:700">Today\\'s sale <b style="color:var(--teal)" data-count="'+todaySale+'" data-prefix="₹">₹0</b></div></div>'
-  +'<div class=bigactions><button class="bigbtn coral" onclick="sellModel(\\'\\')"><span>🧾</span>'+t('makeBill')+'</button><button class="bigbtn teal" onclick="go(\\'buy\\')"><span>📦</span>'+t('stockIn')+'</button></div>'
+  const hr=new Date().getHours();const greet=hr<12?'Good morning':hr<17?'Good afternoon':'Good evening';
+  const rems=(a.reminders||[]).slice(0,3);const actCount=(a.reminders||[]).length+lowModels.length;
+  const weekTotal=daily.reduce((x,y)=>x+y.sale,0);const dayNames=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  app.innerHTML='<div class=hisaab><div class=firm>'+esc((U&&U.firm_name)||'Retailer')+'</div><h1>'+greet+' — today’s account</h1><div class=hisaabGrid><div><small>Today’s sale</small><b class=amberNum data-count="'+todaySale+'" data-prefix="₹">₹0</b></div><div><small>'+t('toCollect')+'</small><b data-count="'+collect+'" data-prefix="₹">₹0</b></div><div><small>'+t('stockLeft')+'</small><b data-count="'+d.stock_left+'">0</b></div></div></div>'
+  +'<div class=actionGrid><button class="actBtn actBill" onclick="sellModel(\\'\\')"><span>🧾</span>'+t('makeBill')+'<small>Customer · model · amount</small></button><button class="actBtn actStock" onclick="go(\\'buy\\')"><span>📦</span>'+t('stockIn')+'<small>Manufacturer se maal aaya</small></button><button class="actBtn actDues" onclick="go(\\'whatsapp\\')"><span>💬</span>'+t('whatsapp')+' · '+rs(collect)+'<small>'+(a.reminders?a.reminders.length:0)+' customer se lena hai</small></button><button class="actBtn actAi" onclick="openAi()"><span>✦</span>Naiyer AI<small>'+(actCount?actCount+' kaam aaj taiyaar hai':'Aaj ka kaam taiyaar hai')+'</small></button></div>'
+  +(rems.length?'<h3 class=sectionHead>'+t('toCollect')+' — reminders ready</h3><div class=card style="padding:8px 20px">'+rems.map(x=>'<div class=dueRow><div class=avatar>'+esc(String(x.customer||'?').trim().charAt(0).toUpperCase())+'</div><div class=grow><b>'+esc(x.customer)+'</b><br><span class=muted>'+x.bills+' bill(s) · '+x.days+' day(s) old</span></div><span style="text-align:right"><b>'+rs(x.amount)+'</b><br>'+(x.phone?'<a target="_blank" href="'+waLink(x.phone,x.message)+'"><button class=wabtn style="padding:9px 16px;margin-top:6px">WhatsApp</button></a>':'<span class=muted>no number</span>')+'</span></div>').join('')+'</div>':'')
   +(lowModels.length?'<div class="lowstrip '+(lowModels.some(x=>x[1]<=1)?'red':'amber')+'"><div style="padding-top:10px;font-weight:900">⚠ '+t('lowStock')+'</div>'+lowModels.map(([k,v])=>'<div class=lowrow data-m="'+esc(k)+'" onclick="sellModel(this.dataset.m)"><span>'+esc(k)+'</span>'+qtyBadge(v)+'</div>').join('')+'</div>':'')
-  +'<div class="grid"><div class="stat s-peach stockrow" onclick="go(\\'whatsapp\\')">'+t('toCollect')+'<b data-count="'+collect+'" data-prefix="₹">₹0</b><span class=muted>'+(a.reminders?a.reminders.length:Object.keys(d.customer_dues).length)+' customer(s) →</span></div><div class="stat s-sun stockrow" onclick="go(\\'whatsapp\\')">'+t('toPay')+'<b data-count="'+pay+'" data-prefix="₹">₹0</b><span class=muted>'+Object.keys(d.manufacturer_dues).length+' manufacturer(s) →</span></div></div>'
-  +'<div class="card"><div class="muted">'+t('stockLeft')+'</div><div class="big" data-count="'+d.stock_left+'">0</div>'+(Object.entries(d.stock).length?Object.entries(d.stock).map(([k,v])=>'<div class="row stockrow" data-m="'+esc(k)+'" onclick="sellModel(this.dataset.m)"><span>'+esc(k)+'</span><span>'+qtyBadge(v)+' <b style="color:var(--teal)">'+t('makeBill')+' →</b></span></div>').join(''):'<p class=muted>No stock yet. Tap '+t('stockIn')+' to add your first model.</p>')+'</div>'
-  +'<div class="card ai-card" onclick="openAi()"><b style="font-size:18px">✦ Naiyer AI</b><div class="scorewords" style="margin:4px 0">'+w.t+'</div><p class="muted" style="margin:2px 0 10px">'+w.d+'</p><button style="background:#fff;color:#6d5df6;box-shadow:none">See today\\'s actions →</button></div>'
-  +'<div class="grid"><div class="stat s-mint">Sale (month)<b data-count="'+d.totals.sale+'" data-prefix="₹">₹0</b></div><div class="stat s-lav">'+t('grossProfit')+' (month)<b>'+rs(d.totals.gross_profit)+'</b></div><div class="stat s-peach">'+t('operatingProfit')+'<b>'+rs(d.totals.operating_profit)+'</b></div><div class="stat s-sun">'+t('cashflow')+' (month)<b>'+rs(d.totals.cashflow)+'</b></div></div>'
-  +'<div class="card"><b>Last 7 days sale</b><div class="chart">'+daily.map((x,i)=>'<div class="bar'+(i===daily.length-1?' hot':'')+'" style="height:'+Math.max(6,Math.round(x.sale/mx*92))+'px" title="'+esc(x.date)+' '+rs(x.sale)+'"><i>'+esc(x.date.slice(8))+'</i></div>').join('')+'</div><p class="muted" style="margin-top:26px">'+(a.top_model&&a.top_model.sold_30d?'Best seller: <b>'+esc(a.top_model.model)+'</b> ('+a.top_model.sold_30d+' / 30 days)':'Naiyer AI will show trends once sales come in.')+'</p></div>'
-  +(day<=10?'<div class="card"><b>📄 CA / GST report is ready</b><p class="muted">Last month\\'s report for GST filing.</p><button onclick="go(\\'report\\')">Open Report</button></div>':'');
+  +'<h3 class=sectionHead>Mahina ek nazar me</h3><div class="grid"><div class="stat s-mint">Sale (month)<b data-count="'+d.totals.sale+'" data-prefix="₹">₹0</b><span class=muted>Received '+rs(d.totals.received)+'</span></div><div class="stat s-peach">'+t('toPay')+'<b data-count="'+pay+'" data-prefix="₹">₹0</b><span class=muted>'+Object.keys(d.manufacturer_dues).length+' manufacturer(s)</span></div><div class="stat s-lav">'+t('grossProfit')+'<b>'+rs(d.totals.gross_profit)+'</b><span class=muted>'+t('operatingProfit')+' '+rs(d.totals.operating_profit)+'</span></div><div class="stat s-sun">'+t('cashflow')+'<b>'+rs(d.totals.cashflow)+'</b><span class=muted>'+t('stockValue')+' '+rs(d.stock_value||d.totals.closing_stock_value)+'</span></div></div>'
+  +'<div class="card"><div class=chartHead><b>Last 7 days sale</b><span class=chartTotal>'+rs(weekTotal)+'</span></div><div class="chart">'+daily.map((x,i)=>'<div class=barCol><div class="bar'+(i===daily.length-1?' hot':'')+'" style="height:'+Math.max(8,Math.round(x.sale/mx*88))+'px" title="'+esc(x.date)+' '+rs(x.sale)+'"></div><span>'+dayNames[new Date(x.date+'T00:00:00').getDay()]+'</span></div>').join('')+'</div><p class="muted" style="margin-top:14px">'+(a.top_model&&a.top_model.sold_30d?'Best seller: <b>'+esc(a.top_model.model)+'</b> ('+a.top_model.sold_30d+' / 30 days)':'Naiyer AI will show trends once sales come in.')+'</p></div>'
+  +'<h3 class=sectionHead>'+t('stockLeft')+' — tap karke bill banao</h3><div class="card" style="padding:8px 20px">'+(Object.entries(d.stock).length?Object.entries(d.stock).map(([k,v])=>'<div class="row stockrow" data-m="'+esc(k)+'" onclick="sellModel(this.dataset.m)"><span><b>'+esc(k)+'</b></span><span>'+qtyBadge(v)+' <b style="color:#b45309">'+t('makeBill')+' →</b></span></div>').join(''):'<p class=muted>No stock yet. Tap '+t('stockIn')+' to add your first model.</p>')+'</div>';
   countUp()}
  if(view==='ai')app.innerHTML='<div class="card">'+aiHtml(d,true)+'</div>';
- if(view==='buy'){if(!MC)MC=(await api('/api/manufacturers')).manufacturers;const m=MC;app.innerHTML='<div class=card><h2>'+t('buy')+'</h2><label>Manufacturer</label><select id=mfr onchange="mfrNew()"><option value="">Choose manufacturer…</option>'+m.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'<option value="__new">+ New manufacturer</option></select><input id=mfrname placeholder="New manufacturer name" style="display:none"><input id=model placeholder="Model"><input id=qty type=number placeholder=Qty><input id=taxable type=number placeholder="Amount before GST ₹"><input id=rate type=number placeholder="GST rate %" value=18><label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label><input id=paid type=number placeholder="Paid ₹"><input id=hsn placeholder="HSN code"><input id=billno placeholder="Bill number"><input id=pgstin placeholder="Manufacturer GSTIN"><input id=date type=date><label>Bill photo</label><input id=photo type=file accept="image/*"><button class=ghost id=scanbtn onclick="scanBill(\\'buy\\')">🤖 AI Scan Bill</button> <button onclick="saveBuy()">Save Purchase</button></div><div class=card>'+d.purchases.map(x=>'<div class=row><span>'+esc(x.manufacturer)+' · '+esc(x.model)+' ×'+x.qty+'</span><b>'+rs(x.total)+'</b>'+rowBtns('purchases',x)+'</div>').join('')+'</div><div class=card><h3>Manufacturers</h3><p class=muted>Galat naam ho to Edit karo. Delete se purani purchase nahi hategi.</p>'+m.map(x=>'<div class=row><span>'+esc(x.name)+'</span>'+rowBtns('manufacturers',x)+'</div>').join('')+'</div>'}
+ if(view==='buy'){if(!MC)MC=(await api('/api/manufacturers')).manufacturers;const m=MC;app.innerHTML='<div class=card><h2>'+t('buy')+'</h2><label>Manufacturer</label><select id=mfr onchange="mfrNew()"><option value="">Choose manufacturer…</option>'+m.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'<option value="__new">+ New manufacturer</option></select><input id=mfrname placeholder="New manufacturer name" style="display:none"><input id=model placeholder="Model"><input id=qty type=number placeholder=Qty><input id=taxable type=number placeholder="Amount before GST ₹"><input id=rate type=number placeholder="GST rate %" value="'+(localStorage.defaultGst||18)+'"><label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label><input id=paid type=number placeholder="Paid ₹"><input id=hsn placeholder="HSN code"><input id=billno placeholder="Bill number"><input id=pgstin placeholder="Manufacturer GSTIN"><input id=date type=date><label>Bill photo</label><input id=photo type=file accept="image/*"><button class=ghost id=scanbtn onclick="scanBill(\\'buy\\')">🤖 AI Scan Bill</button> <button onclick="saveBuy()">Save Purchase</button></div><div class=card>'+d.purchases.map(x=>'<div class=row><span>'+esc(x.manufacturer)+' · '+esc(x.model)+' ×'+x.qty+'</span><b>'+rs(x.total)+'</b>'+rowBtns('purchases',x)+'</div>').join('')+'</div><div class=card><h3>Manufacturers</h3><p class=muted>Galat naam ho to Edit karo. Delete se purani purchase nahi hategi.</p>'+m.map(x=>'<div class=row><span>'+esc(x.name)+'</span>'+rowBtns('manufacturers',x)+'</div>').join('')+'</div>'}
  if(view==='sell'){const models=Object.entries(d.stock);const todayIso=new Date().toISOString().slice(0,10);
   const last=LAST_BILL?'<div class=success><b>✓ Bill saved</b><div class=muted>'+esc(LAST_BILL.customer)+' · '+esc(LAST_BILL.model)+' · Total '+rs(LAST_BILL.total)+' · Received '+rs(LAST_BILL.received)+' · Balance '+rs(Math.max(LAST_BILL.total-LAST_BILL.received,0))+'</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><a target="_blank" href="'+waLink(LAST_BILL.phone,LAST_BILL.msg)+'"><button class=wabtn>💬 WhatsApp Bill Bhejo</button></a><button class=ghost onclick="LAST_BILL=null;render()">Make Another Bill</button><button class=ghost onclick="LAST_BILL=null;go(\\'home\\')">Done</button></div></div>':'';
   app.innerHTML='<div class=card><h2>'+t('makeBill')+'</h2>'+last
@@ -435,7 +786,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +'<details class=more><summary>'+t('moreDetails')+' ▾</summary>'
   +'<label>WhatsApp number</label><input id=phone type=tel inputmode=tel placeholder="WhatsApp number">'
   +'<label>Qty</label><input id=qty type=number inputmode=numeric value=1>'
-  +'<label>GST rate %</label><input id=rate type=number inputmode=decimal value=18 oninput="liveCalc()">'
+  +'<label>GST rate %</label><input id=rate type=number inputmode=decimal value="'+(localStorage.defaultGst||18)+'" oninput="liveCalc()">'
   +'<label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label>'
   +'<label>Payment</label><select id=pm><option>Cash</option><option>UPI</option><option>Bank</option><option>Credit Card</option></select>'
   +'<label>HSN code</label><input id=hsn placeholder="HSN code">'
@@ -448,7 +799,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +'<div class=card><h3>Recent bills</h3>'+(d.sales.map(x=>'<div class=row><span>'+esc(x.customer)+' · '+esc(x.model)+' ×'+x.qty+'</span><b>'+rs(x.total)+'</b>'+rowBtns('sales',x)+'</div>').join('')||'<p class=muted>No bills yet this month.</p>')+'</div>';
   PREFILL_MODEL='';liveCalc()}
  if(view==='expense')app.innerHTML='<div class=card><h2>'+t('expense')+'</h2><select id=cat><option>Fuel</option><option>Transport</option><option>Food</option><option>Phone</option><option>Other</option></select><input id=amt type=number placeholder="Amount ₹"><select id=pm><option>Cash</option><option>UPI</option><option>Bank</option><option>Credit Card</option></select><input id=note placeholder="Note e.g. customer visit"><input id=date type=date><label>Slip photo</label><input id=photo type=file accept="image/*"><button onclick="saveExp()">Save Expense</button></div><div class=card>'+d.expenses.map(x=>'<div class=row><span>'+esc(x.category)+' · '+esc(x.payment_method)+'</span><b>'+rs(x.amount)+'</b>'+rowBtns('expenses',x)+'</div>').join('')+'</div>';
- if(view==='whatsapp'){const rems=(d.ai&&d.ai.reminders)||Object.entries(d.customer_dues).map(([k,v])=>({customer:k,amount:v,phone:'',bills:1,days:0,message:'Namaste '+k+', your pending amount is '+rs(v)+'. Please pay at your convenience. — '+(U.firm_name||'NM Enterprises')}));
+ if(view==='whatsapp'){const rems=(d.ai&&d.ai.reminders)||Object.entries(d.customer_dues).map(([k,v])=>({customer:k,amount:v,phone:'',bills:1,days:0,message:'Hello '+k+', your pending amount is '+rs(v)+'. Please pay at your convenience. — '+(U.firm_name||'NM Enterprises')}));
   app.innerHTML='<div class=card><h2>'+t('whatsapp')+'</h2><p class=muted>One tap opens WhatsApp with the message ready. You tap send there — nothing is sent automatically.</p><h3>'+t('toCollect')+'</h3>'
   +(rems.map(x=>'<div class=row><span><b>'+esc(x.customer)+'</b><br><span class=muted>'+(x.phone?esc(x.phone):'No WhatsApp number saved — add it in More details while making the bill')+'</span></span><span><b>'+rs(x.amount)+'</b> '+(x.phone?'<a target="_blank" href="'+waLink(x.phone,x.message)+'"><button class=wabtn>WhatsApp</button></a>':'')+'</span></div>').join('')||'<p class=muted>No customer dues. Well done!</p>')
   +'<h3>'+t('toPay')+'</h3>'+(Object.entries(d.manufacturer_dues).map(([k,v])=>'<div class=row><span>'+esc(k)+'</span><b>'+rs(v)+'</b></div>').join('')||'<p class=muted>Nothing to pay.</p>')+'</div>'}
@@ -458,23 +809,23 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +'<input placeholder="Search model…" oninput="filterStock(this.value)">'
   +(entries.length?entries.map(([k,v])=>'<div class="row stockrow" data-m="'+esc(k)+'" onclick="sellModel(this.dataset.m)"><span><b>'+esc(k)+'</b>'+(v<=2?'<br><span class=muted>'+t('lowStock')+'</span>':'')+'<br><span class=muted>'+t('stockValue')+' '+rs(valMap[k])+'</span></span><span>'+qtyBadge(v)+' <b style="color:var(--teal)">'+t('makeBill')+' →</b></span></div>').join(''):'<p class=muted>No stock yet. Tap '+t('stockIn')+' to add your first model.</p>')
   +'<button style="margin-top:14px" onclick="go(\\'buy\\')">'+t('stockIn')+'</button></div>'
-  +'<div class=card><h3>Stock correction / return / damage</h3><p class=muted>Opening stock, customer return, manufacturer return, damage ya ginti correction yahan daalo. Stock, cost aur profit apne aap theek ho jayega (weighted-average cost).</p>'
-  +'<select id=ltype><option value="opening">Opening stock (purana stock)</option><option value="sales_return">Customer return (maal wapas aaya)</option><option value="purchase_return">Manufacturer return (maal wapas bheja)</option><option value="damage">Damage / write-off</option><option value="adjustment">Adjustment (+ zyada / − kam)</option></select>'
-  +'<input id=lmodel placeholder="Model"><input id=lqty type=number inputmode=decimal placeholder="Qty (adjustment me + ya −)"><input id=lcost type=number inputmode=decimal placeholder="Per-unit cost ₹ (opening me zaroor, baaki optional)"><input id=lamount type=number inputmode=decimal placeholder="Return amount without GST ₹ (customer return me zaroor)"><input id=ldate type=date><input id=lnote placeholder="Note (optional)"><button onclick="saveLedger()">Save Stock Entry</button></div>'
-  +'<div class=card><h3>Stock ledger</h3>'+(led||'<p class=muted>Abhi koi stock entry nahi hai.</p>')+'</div>';countUp()}
+  +'<div class=card><h3>Stock correction / return / damage</h3><p class=muted>Enter opening stock, customer return, manufacturer return, damage or count correction here. Stock, cost and profit adjust automatically (weighted-average cost).</p>'
+  +'<select id=ltype><option value="opening">Opening stock (old stock)</option><option value="sales_return">Customer return (goods came back)</option><option value="purchase_return">Manufacturer return (goods sent back)</option><option value="damage">Damage / write-off</option><option value="adjustment">Adjustment (+ zyada / − kam)</option></select>'
+  +'<input id=lmodel placeholder="Model"><input id=lqty type=number inputmode=decimal placeholder="Qty (use + or − for adjustment)"><input id=lcost type=number inputmode=decimal placeholder="Per-unit cost ₹ (required for opening, optional otherwise)"><input id=lamount type=number inputmode=decimal placeholder="Return amount without GST ₹ (customer return me zaroor)"><input id=ldate type=date><input id=lnote placeholder="Note (optional)"><button onclick="saveLedger()">Save Stock Entry</button></div>'
+  +'<div class=card><h3>Stock ledger</h3>'+(led||'<p class=muted>No stock entries yet.</p>')+'</div>';countUp()}
  if(view==='bills'){const all=[...d.purchases.map(x=>({...x,k:'purchase'})),...d.sales.map(x=>({...x,k:'sale'})),...d.expenses.map(x=>({...x,k:'expense'}))];app.innerHTML='<div class=card><h2>Bill / Slip Vault</h2><p class=muted>Photos stay safe even if paper slip is lost.</p>'+all.map(x=>'<div class=row><span>'+x.k+' · '+esc(x.date)+' · '+esc(x.model||x.category||'')+'</span>'+(x.has_photo?'<button class=ghost onclick="viewPhoto(\\''+x.k+'\\','+x.id+')">View</button>':'<span class=muted>No photo</span>')+'</div>').join('')+'<div id=ph></div></div>'}
  if(view==='report')app.innerHTML='<div class=card><h2>CA / GST Report</h2><input id=firmname placeholder="Firm name" value="'+esc(U.firm_name)+'"><input id=gstin placeholder="GST number" value="'+esc(U.gstin)+'"><input id=addr placeholder=Address value="'+esc(U.address)+'"><input id=fphone placeholder=Phone value="'+esc(U.phone)+'"><input id=caname placeholder="CA name" value="'+esc(U.ca_name)+'"><input id=cawa placeholder="CA WhatsApp" value="'+esc(U.ca_whatsapp)+'"><button onclick="saveFirm()">Save Firm Profile</button><hr><input id=month type=month value="'+d.month+'"><button onclick="pdf()">Download CA Report PDF</button> <button class=ghost onclick="waCA()">WhatsApp Summary to CA</button><div class=row><span>Sale (with GST)</span><b>'+rs(d.totals.sale)+'</b></div><div class=row><span>Revenue (without GST)</span><b>'+rs(d.totals.revenue_taxable)+'</b></div><div class=row><span>Cost of sold stock (COGS)</span><b>'+rs(d.totals.cogs)+'</b></div><div class=row><span>'+t('grossProfit')+'</span><b>'+rs(d.totals.gross_profit)+'</b></div><div class=row><span>Expenses</span><b>'+rs(d.totals.expense)+'</b></div><div class=row><span>Damage / adjustment loss</span><b>'+rs(d.totals.inventory_loss)+'</b></div><div class=row><span>'+t('operatingProfit')+'</span><b>'+rs(d.totals.operating_profit)+'</b></div><div class=row><span>'+t('cashflow')+' (cash in − out)</span><b>'+rs(d.totals.cashflow)+'</b></div><div class=row><span>Closing stock</span><b>'+d.totals.closing_stock_qty+' · '+rs(d.totals.closing_stock_value)+'</b></div><div class=row><span>Received</span><b>'+rs(d.totals.received)+'</b></div><div class=row><span>CGST / SGST / IGST</span><b>'+rs(d.totals.cgst)+' / '+rs(d.totals.sgst)+' / '+rs(d.totals.igst)+'</b></div><p class=muted>Cost weighted-average se ginta hai. GST profit me nahi ginta. Return ka GST credit note CA se confirm karo.</p></div>';
- if(view==='support'){const sup=window._sup||(window._sup=(await api('/api/support')).support);app.innerHTML='<div class=card><h2>Help / Support</h2><p class=muted>Problem likho, NM team yahin reply karegi. Reply dekhne ke liye ye page dobara kholo.</p><input id=supmsg placeholder="Apni problem likho…"><button onclick="sendSupport()">Send to NM Team</button></div><div class=card><h3>My messages</h3>'+(sup.map(x=>'<div style="padding:10px 0;border-bottom:1px solid #f1f5f9"><b>You:</b> '+esc(x.message)+'<br>'+(x.reply?'<b style="color:#0e7c72">NM Team:</b> '+esc(x.reply):'<span class=muted>Reply ka wait karo…</span>')+'</div>').join('')||'<p class=muted>No messages yet.</p>')+'</div>'}
+ if(view==='support'){const sup=window._sup||(window._sup=(await api('/api/support')).support);app.innerHTML='<div class=card><h2>Help / Support</h2><p class=muted>Write your problem; the NM team will reply here. Open this page again to see the reply.</p><input id=supmsg placeholder="Write your problemo…"><button onclick="sendSupport()">Send to NM Team</button></div><div class=card><h3>My messages</h3>'+(sup.map(x=>'<div style="padding:10px 0;border-bottom:1px solid #f1f5f9"><b>You:</b> '+esc(x.message)+'<br>'+(x.reply?'<b style="color:#0e7c72">NM Team:</b> '+esc(x.reply):'<span class=muted>Reply ka wait karo…</span>')+'</div>').join('')||'<p class=muted>No messages yet.</p>')+'</div>'}
  if(view==='security'){const a=window._act||(window._act=(await api('/api/activity')).activity);app.innerHTML='<div class=card><h2>Security</h2><input id=newpin type="password" inputmode=numeric placeholder="New PIN 4-6 digits"><button onclick="setPin()">Set PIN</button> <button class=ghost onclick="setPin(true)">Remove PIN</button><p class=muted>Auto-lock after 5 minutes.</p><button class=ghost onclick="backup()">Download Data Backup</button><h3>Activity</h3>'+a.map(x=>'<div class=row><span>'+esc(x.action)+' '+esc(x.detail)+'</span><span class=muted>'+esc(x.created_at.slice(0,10))+'</span></div>').join('')+'</div>'}
 }
-function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Email daalo pehle');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Sahi email daalo');return null}if(!password){alert('Password daalo pehle');return null}return{email,password}}
+function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Enter your email first');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Enter a correct email');return null}if(!password){alert('Enter your password first');return null}return{email,password}}
 async function login(){const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
-async function register(){const v=authVals();if(!v)return;if(v.password.length<6){alert('Password kam se kam 6 character ka rakho');return}try{const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim()});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
+async function register(){const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim()});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
 async function unlock(){const d=await api('/api/pin/verify','POST',{pin:$('pin').value});if(d.ok){locked=false;render()}else alert('Wrong PIN')}
 function mfrNew(){$('mfrname').style.display=$('mfr').value==='__new'?'block':'none'}
-async function saveLedger(){try{await api('/api/inventory-ledger','POST',{type:$('ltype').value,model:$('lmodel').value.trim(),qty:$('lqty').value,unit_cost:$('lcost').value,amount:$('lamount').value,date:$('ldate').value,note:$('lnote').value});DC=null;alert('Stock entry save ho gayi');render()}catch(e){alert(e.message)}}
-async function delLedger(id){if(!confirm('Pakka delete karna hai? Stock aur hisaab apne aap theek ho jayega.'))return;try{await api('/api/inventory-ledger/'+id,'DELETE');DC=null;render()}catch(e){alert(e.message)}}
-async function delRow(kind,id){if(!confirm('Pakka delete karna hai? Stock aur hisaab apne aap theek ho jayega.'))return;await api('/api/'+kind+'/'+id,'DELETE');DC=null;MC=null;window._act=null;render()}
+async function saveLedger(){try{await api('/api/inventory-ledger','POST',{type:$('ltype').value,model:$('lmodel').value.trim(),qty:$('lqty').value,unit_cost:$('lcost').value,amount:$('lamount').value,date:$('ldate').value,note:$('lnote').value});DC=null;alert('Stock entry saved');render()}catch(e){alert(e.message)}}
+async function delLedger(id){if(!confirm('Delete for sure? Stock and accounts will adjust automatically.'))return;try{await api('/api/inventory-ledger/'+id,'DELETE');DC=null;render()}catch(e){alert(e.message)}}
+async function delRow(kind,id){if(!confirm('Delete for sure? Stock and accounts will adjust automatically.'))return;await api('/api/'+kind+'/'+id,'DELETE');DC=null;MC=null;window._act=null;render()}
 async function editRow(kind,id){let x=(window._rows[kind]||[]).find(r=>r.id===id);if(kind==='manufacturers'){x=(MC||[]).find(r=>r.id===id);if(!x)return;const name=prompt('Manufacturer name',x.name);if(!name)return;await api('/api/manufacturers/'+id,'PUT',{name,phone:x.phone||'',gstin:x.gstin||''});DC=null;MC=null;render();return}
  if(!x)return;EDIT={kind,id};view=kind==='purchases'?'buy':kind==='sales'?'sell':'expense';await render();
  const set=(i,v)=>{const e=$(i);if(e&&v!==undefined)e.value=v};
@@ -483,9 +834,9 @@ async function editRow(kind,id){let x=(window._rows[kind]||[]).find(r=>r.id===id
  if(kind==='expenses'){set('cat',x.category);set('amt',x.amount);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Credit Card');set('note',x.note)}
  set('model',x.model);pickModel(x.model||'');set('qty',x.qty);if(kind!=='sales')set('taxable',x.taxable);set('rate',x.gst_rate);set('hsn',x.hsn);set('billno',x.bill_no);set('date',x.date);if(kind==='sales')liveCalc();
  alert('Details are in the form. Fix and tap Save.')}
-async function sendSupport(){const m=$('supmsg').value.trim();if(!m){alert('Message likho pehle');return}await api('/api/support','POST',{message:m});window._sup=null;alert('Bhej diya. NM team yahin reply karegi.');render()}
-async function saveBuy(){const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Model likho pehle');return}if(!(parseFloat($('qty').value)>0)){alert('Qty 0 se zyada daalo');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}}
-async function saveSell(){const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Customer name likho pehle');return}if(!model){alert('Model choose karo pehle');return}if(total<=0){alert('Total amount daalo pehle');return}if(!(parseFloat($('qty').value)>0)){alert('Qty 0 se zyada daalo (More details me hai)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo({top:0,behavior:'smooth'})}
+async function sendSupport(){const m=$('supmsg').value.trim();if(!m){alert('Write the message first');return}await api('/api/support','POST',{message:m});window._sup=null;alert('Sent. The NM team will reply here.');render()}
+async function saveBuy(){const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}}
+async function saveSell(){const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Qty 0 se zyada daalo (More details me hai)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo({top:0,behavior:'smooth'})}
 async function saveExp(){DC=null;await api(EDIT&&EDIT.kind==='expenses'?'/api/expenses/'+EDIT.id:'/api/expenses',EDIT&&EDIT.kind==='expenses'?'PUT':'POST',{category:$('cat').value,amount:$('amt').value,payment_method:$('pm').value,note:$('note').value,date:$('date').value,slip_photo:await photo($('photo'))});EDIT=null;go('home')}
 async function viewPhoto(k,id){const d=await api('/api/bill-photo?type='+k+'&id='+id);$('ph').innerHTML='<img src="'+d.photo+'" style="max-width:100%;border-radius:12px">'}
 async function saveFirm(){await api('/api/firm','POST',{firm_name:$('firmname').value,gstin:$('gstin').value,address:$('addr').value,phone:$('fphone').value,ca_name:$('caname').value,ca_whatsapp:$('cawa').value});U=(await api('/api/me')).user;alert('Saved')}
@@ -510,16 +861,16 @@ async function render(){const app=$('app');
  const q=($('q')?$('q').value:'').toLowerCase();
  app.innerHTML='<div class="grid">'
  +'<div class="card"><div class="muted">Total retailer clients</div><div class="num">'+D.retailers+'</div></div>'
- +'<div class="card"><div class="muted">Support — reply pending</div><div class="num">'+D.open_support+'</div><p class="muted">Neeche Support Inbox me reply karo</p></div>'
+ +'<div class="card"><div class="muted">Support — reply pending</div><div class="num">'+D.open_support+'</div><p class="muted">Reply in the Support Inbox below</p></div>'
  +'<div class="card"><div class="muted">Total users</div><div class="num">'+D.users.length+'</div></div></div>'
- +'<div class="card"><h2>💬 Support Inbox</h2><p class="muted"><b>Employee guide:</b> Client ki problem padho → Reply box me jawab likho → <b>Send Reply</b> dabao. Client ko reply uske app ke <b>Help / Support</b> page me dikhega.</p>'
+ +'<div class="card"><h2>💬 Support Inbox</h2><p class="muted"><b>Employee guide:</b> Read the client problem → write the answer in the Reply box → tap <b>Send Reply</b>. The client sees the reply on the app <b>Help / Support</b> page.</p>'
  +(D.support.map(x=>'<div style="padding:12px 0;border-bottom:1px solid #f1f5f9"><b>'+esc(x.firm_name||x.email)+'</b> <span class="muted">'+esc(x.email)+' · '+esc(String(x.created_at).slice(0,10))+'</span> '+(x.status==='open'?'<span class="badge">REPLY PENDING</span>':'<span class="badge ok">REPLIED</span>')+'<p>'+esc(x.message)+'</p>'+(x.reply?'<p><b style="color:#0e7c72">NM Team:</b> '+esc(x.reply)+'</p>':'')+'<input id="rep'+x.id+'" placeholder="Reply likho…"><button onclick="reply('+x.id+')">Send Reply</button></div>').join('')||'<p class="muted">No support messages yet. Jab client Help page se likhega, yahan ayega.</p>')+'</div>'
  +'<div class="card"><h2>Retailer Clients</h2><input id="q" placeholder="Search firm name or email…" value="'+esc(q)+'" oninput="renderList()"><div id="list"></div></div>'
- +'<div class="card"><h2>Recent Activity</h2><p class="muted">Kaun kab login / kharid / bikri / delete kar raha hai.</p>'+D.activity.map(a=>'<div class="row"><span>'+esc(a.email||'')+' · '+esc(a.action)+' '+esc(a.detail||'')+'</span><span class="muted">'+esc(String(a.created_at).slice(0,16).replace('T',' '))+'</span></div>').join('')+'</div>'
+ +'<div class="card"><h2>Recent Activity</h2><p class="muted">Who is logging in / buying / selling / deleting, and when.</p>'+D.activity.map(a=>'<div class="row"><span>'+esc(a.email||'')+' · '+esc(a.action)+' '+esc(a.detail||'')+'</span><span class="muted">'+esc(String(a.created_at).slice(0,16).replace('T',' '))+'</span></div>').join('')+'</div>'
  +'<button class="ghost" onclick="logout()">Logout</button>';
  renderList();}
-function renderList(){const q=($('q').value||'').toLowerCase();$('list').innerHTML=D.users.filter(u=>!q||(u.email+' '+(u.firm_name||'')).toLowerCase().includes(q)).map(u=>{const st=D.stats[u.id]||{};return '<div class="row"><span><b>'+esc(u.firm_name||'(firm name nahi)')+'</b><br><span class="muted">'+esc(u.email)+' · '+esc(u.role)+' · joined '+esc(String(u.created_at).slice(0,10))+'</span></span><span class="muted">Purchases '+(st.munshi_purchases||0)+' · Sales '+(st.munshi_sales||0)+' · Expenses '+(st.munshi_expenses||0)+'</span></div>'}).join('')||'<p class="muted">No client found.</p>'}
-async function reply(id){const v=$('rep'+id).value.trim();if(!v){alert('Reply likho pehle');return}await api('/api/admin/support/'+id+'/reply','POST',{reply:v});alert('Reply bhej diya. Client ko app me dikhega.');render()}
+function renderList(){const q=($('q').value||'').toLowerCase();$('list').innerHTML=D.users.filter(u=>!q||(u.email+' '+(u.firm_name||'')).toLowerCase().includes(q)).map(u=>{const st=D.stats[u.id]||{};return '<div class="row"><span><b>'+esc(u.firm_name||'(no firm name)')+'</b><br><span class="muted">'+esc(u.email)+' · '+esc(u.role)+' · joined '+esc(String(u.created_at).slice(0,10))+'</span></span><span class="muted">Purchases '+(st.munshi_purchases||0)+' · Sales '+(st.munshi_sales||0)+' · Expenses '+(st.munshi_expenses||0)+'</span></div>'}).join('')||'<p class="muted">No client found.</p>'}
+async function reply(id){const v=$('rep'+id).value.trim();if(!v){alert('Write the reply first');return}await api('/api/admin/support/'+id+'/reply','POST',{reply:v});alert('Reply sent. The client will see it in the app.');render()}
 async function login(){try{const d=await api('/api/auth/login','POST',{email:$('e').value.trim().toLowerCase(),password:$('p').value});if(d.user.role!=='nm_admin'){alert('Ye NM admin account nahi hai.');return}T=d.token;localStorage.atoken=T;render()}catch(e){alert(e.message)}}
 function logout(){localStorage.removeItem('atoken');T='';render()}
 render();
@@ -531,7 +882,7 @@ export default{async fetch(req,env){try{const url=new URL(req.url);
  const stat=(body,type)=>{const et='"'+body.length+'-'+[...body.slice(0,200)].reduce((a,c)=>a+c.charCodeAt(0),0)+'"';if(req.headers.get('If-None-Match')===et)return new Response(null,{status:304,headers:{ETag:et}});return new Response(body,{headers:{'Content-Type':type,'Cache-Control':'public,max-age=300,stale-while-revalidate=86400',ETag:et}})};
  if(url.pathname==='/admin')return stat(ADMIN,'text/html; charset=utf-8');
  if(url.pathname==='/terms')return stat(TERMS,'text/html; charset=utf-8');
- if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'Naiyer AI Retailer',short_name:'Naiyer AI',start_url:'/',display:'standalone',background_color:'#f4f6f1',theme_color:'#0e7c72',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json'}});
+ if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'CounterVault',short_name:'CounterVault',start_url:'/',display:'standalone',background_color:'#f4f6f1',theme_color:'#0e7c72',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json'}});
  if(url.pathname==='/icon.svg')return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#0e7c72"/><circle cx="35" cy="42" r="6" fill="#fff"/><circle cx="65" cy="42" r="6" fill="#fff"/><path d="M30 65 Q50 82 70 65" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>',{headers:{'Content-Type':'image/svg+xml'}});
  if(url.pathname==='/sw.js')return new Response("const C='naiyer-v3';self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.add('/')));self.skipWaiting()});self.addEventListener('activate',e=>e.waitUntil(clients.claim()));self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.pathname.startsWith('/api/'))return;e.respondWith(caches.match(e.request).then(r=>{const f=fetch(e.request).then(n=>{const cl=n.clone();caches.open(C).then(c=>c.put(e.request,cl));return n}).catch(()=>r);return r||f}))})",{headers:{'Content-Type':'application/javascript','Cache-Control':'no-cache'}});
  return stat(PAGE,'text/html; charset=utf-8')}catch(e){console.error(e&&e.stack||e);return J({error:'Server error: '+String(e&&e.message||e).slice(0,160)},500)}}};
