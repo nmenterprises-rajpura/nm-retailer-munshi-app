@@ -810,7 +810,14 @@ async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.ti
 var _accessState='loading',_accessData=null,_accessMsg='',_accessAt=0,_accessBusy=false;
 function accessTime(x){if(!x)return '';var d=new Date(isNaN(Number(x))?x:Number(x));
   return isNaN(d)?String(x):d.toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});}
-function accessCardHtml(){
+function accessCardHtml(mode){
+  var _reqs=(_accessData&&_accessData.requests)||[],_grants=(_accessData&&_accessData.grants)||[];
+  /* Dashboard/Home par ye card SIRF tab dikhe jab asal pending request ya
+     active grant ho (ya decision ka jawab). Loading / not-connected /
+     no-request state wahan dikhane se bada card har baar content ko
+     dhakel deta tha aur page upar-neeche glitch karta tha. Poora card
+     Settings/Security (mode='full') me hamesha milta hai. */
+  if(mode!=='full'&&!_reqs.length&&!_grants.length&&!_accessMsg)return '';
   var head='<div class="card" style="border:1.5px solid rgba(247,144,9,.55)">'
     +'<h3 style="margin:0 0 6px">🔒 Admin access permission</h3>'
     +'<p class="muted" style="margin:0 0 10px">NM Enterprises team can see your private shop data (bills, dues, customer details) '
@@ -818,20 +825,17 @@ function accessCardHtml(){
   var msg=_accessMsg?'<p class="muted" role="alert" style="font-weight:750">'+esc(_accessMsg)+'</p>':'';
   if(_accessState==='loading')return head+'<p class="muted">Checking for admin access requests…</p></div>';
   if(_accessState==='todo')return head
-    +'<p class="muted"><b>Not connected yet (TODO):</b> the backend endpoint for this is still to be made, '
-    +'so Allow / Deny cannot work from here yet — and nothing has been shared. '
-    +'When NM team sends a request, its reason will appear here with Allow and Deny buttons.</p>'
-    +'<div class="row" style="gap:10px;flex-wrap:wrap;margin-top:10px">'
-    +'<button disabled style="opacity:.45">Allow for 1 hour</button>'
-    +'<button class="ghost" disabled style="opacity:.45">Deny</button>'
-    +'<button class="ghost" onclick="accessRefresh()">Check again</button></div>'+msg+'</div>';
+    +'<p class="muted"><b>No action needed.</b> This permission system is not connected yet, '
+    +'so NM team cannot ask for access here and nothing has been shared. '
+    +'When it is connected, a request will appear here with Allow and Deny buttons.</p>'
+    +'<button class="ghost" onclick="accessRefresh()">Check again</button>'+msg+'</div>';
   if(_accessState==='error')return head
     +'<p class="muted">Could not check admin access requests. Nothing was changed.</p>'
     +'<button class="ghost" onclick="accessRefresh()">Check again</button>'+msg+'</div>';
   var reqs=(_accessData&&_accessData.requests)||[],grants=(_accessData&&_accessData.grants)||[];
   var html=head+msg;
   if(!reqs.length&&!grants.length)
-    html+='<p class="muted">No admin access request right now. '
+    html+='<p class="muted">No admin access request right now — your private shop data stays closed. '
       +'<button class="ghost" style="padding:6px 12px" onclick="accessRefresh()">Check again</button></p>';
   reqs.forEach(function(r){
     html+='<div style="border-top:1px solid rgba(150,160,180,.3);padding:12px 0">'
@@ -855,11 +859,19 @@ function accessCardHtml(){
   return html+'</div>';
 }
 function accessPaint(){
-  document.querySelectorAll('.accessSlot').forEach(function(el){el.innerHTML=accessCardHtml();});
+  /* Wahi HTML dobara innerHTML me dalne se DOM replace hota tha, scroll
+     anchor toot-ta tha aur page jump karta tha. Sirf badla ho tab paint. */
+  document.querySelectorAll('.accessSlot').forEach(function(el){
+    var html=accessCardHtml(el.dataset.access);
+    if(el._accessHtml!==html){el._accessHtml=html;el.innerHTML=html;}
+  });
 }
 async function loadAccessCards(force){
-  if(!force&&_accessData&&Date.now()-_accessAt<20000){accessPaint();return;}
-  if(_accessBusy){accessPaint();return;}
+  accessPaint();
+  /* Cache sirf success par nahi, not-connected/error par bhi: warna har
+     navigation par dobara fetch + repaint hota tha (scroll glitch). */
+  if(!force&&_accessAt&&Date.now()-_accessAt<20000)return;
+  if(_accessBusy)return;
   _accessBusy=true;
   try{
     var d=await api('/api/access-requests');
@@ -872,14 +884,16 @@ async function loadAccessCards(force){
       else if(!r.status||r.status==='pending')pending.push(r);
     });
     _accessData={requests:pending,grants:grants};_accessState='ok';_accessAt=Date.now();
+    if(_accessMsg==='Checking…')_accessMsg='';
   }catch(e){
-    _accessData=null;
+    _accessData=null;_accessAt=Date.now();
     _accessState=(e&&(e.status===404||e.status===501))?'todo':'error';
     if(_accessState==='error')_accessMsg=(e&&e.message)||'';
+    else if(_accessMsg==='Checking…')_accessMsg='';
   }
   _accessBusy=false;accessPaint();
 }
-function accessRefresh(){_accessMsg='';_accessAt=0;_accessState='loading';accessPaint();loadAccessCards(true);}
+function accessRefresh(){_accessMsg='Checking…';_accessAt=0;accessPaint();loadAccessCards(true);}
 async function accessDecision(id,decision,minutes){
   if(_accessBusy)return;_accessBusy=true;_accessMsg='Sending your decision…';accessPaint();
   try{
@@ -916,7 +930,7 @@ function menu(){const icons={home:'⌂',sell:'🧾',buy:'📦',stock:'▦',whats
  +'<div class=drawerLabel>Everything else</div>'+['expense','bills','report','plans','security','support'].map(item).join('')
  +'<div class=drawerFoot><button class=navItem onclick="lock()"><span class=ico>🔒</span>Lock</button><button class=navItem onclick="logout()"><span class=ico>↩</span>Logout</button></div>'}
 function skeleton(){return '<div class=skel><div style="width:45%"></div><div style="width:85%;height:52px"></div><div style="width:70%"></div><div style="width:60%"></div></div><div class=skel><div style="width:55%"></div><div style="width:90%">'+'</div></div>'}
-function go(v){view=v;closeDrawer();closeAi();if(T&&!DC)$('app').innerHTML=skeleton();render()}
+function go(v){view=v;closeDrawer();closeAi();window.scrollTo(0,0);if(T&&!DC)$('app').innerHTML=skeleton();render()}
 function sellModel(m){PREFILL_MODEL=m||'';LAST_BILL=null;go('sell')}
 function countUp(){document.querySelectorAll('[data-count]').forEach(el=>{const target=parseFloat(el.dataset.count)||0,pre=el.dataset.prefix||'',t0=performance.now(),dur=750;const step=now=>{const k=Math.min(1,(now-t0)/dur),e=1-Math.pow(1-k,3);el.textContent=pre+Math.round(target*e).toLocaleString('en-IN');if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step)})}
 function logout(){localStorage.removeItem('token');T='';U=null;render()}
@@ -1152,7 +1166,7 @@ async function openAi(){if(!T)return;if(!hasF('naiyer_chat')){go('plans');return
  setTimeout(()=>{const i=$('chatInput');if(i&&matchMedia('(hover:hover)').matches)i.focus()},350)}
 function closeAi(){$('aiSheet').classList.remove('show')}
 async function copySummary(){try{await navigator.clipboard.writeText((DC&&DC.ai&&DC.ai.summary)||'');alert('Summary copied')}catch(e){alert((DC&&DC.ai&&DC.ai.summary)||'')}}
-addEventListener('pointermove',e=>{const el=e.target.closest&&e.target.closest('.tilt');document.querySelectorAll('.tilt').forEach(x=>{if(x!==el)x.style.transform=''});if(!el||matchMedia('(hover:none)').matches)return;const r=el.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;el.style.transform='perspective(800px) rotateY('+(x*7)+'deg) rotateX('+(-y*7)+'deg) translateY(-2px)'});
+addEventListener('pointermove',e=>{if(matchMedia('(hover:none)').matches)return;const el=e.target.closest&&e.target.closest('.tilt');document.querySelectorAll('.tilt').forEach(x=>{if(x!==el)x.style.transform=''});if(!el)return;const r=el.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=(e.clientY-r.top)/r.height-.5;el.style.transform='perspective(800px) rotateY('+(x*7)+'deg) rotateX('+(-y*7)+'deg) translateY(-2px)'});
 function pickModel(m){const el=$('model');if(el)el.value=m;document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('sel',c.dataset.m===m))}
 function liveCalc(){const tot=parseFloat(($('totalamt')||{}).value)||0,rec=parseFloat(($('received')||{}).value)||0;if($('liveTotal'))$('liveTotal').textContent=rs(tot);if($('liveRec'))$('liveRec').textContent=rs(rec);if($('liveBal'))$('liveBal').textContent=rs(Math.max(tot-rec,0))}
 function qtyBadge(v){return '<span class="qtybadge '+(v<=1?'red':v<=2?'amber':'ok')+'">'+v+(v<=2?' · low':'')+'</span>'}
@@ -1163,7 +1177,10 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
  if(U&&U.needs_onboarding){app.innerHTML=onboardingHtml({email:U.email,firm_name:U.firm_name,phone:U.phone,address:U.address,gstin:U.gstin},'session');return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button onclick="unlock()">Unlock</button></div>';return}
  let d=DC;const fresh=DC&&Date.now()-DCt<60000;
- if(!fresh){const load=api('/api/dashboard').then(x=>{DC=x;DCt=Date.now();if(d)render();return x});
+ if(!fresh){const load=api('/api/dashboard').then(async x=>{DC=x;DCt=Date.now();
+  /* Background refresh poora page dobara banata hai; user jahan scroll
+     karke padh raha tha wahi rakho, upar mat phenko. */
+  if(d){const y=window.scrollY;await render();if(window.scrollY!==y)window.scrollTo(0,y);}return x});
   if(!d){app.innerHTML=skeleton();try{d=await load}catch(e){app.innerHTML='<div class=card><h2>Connection problem</h2><p class=muted>'+esc(e.message)+'</p><button onclick="DC=null;render()">Try again</button> <button class=ghost onclick="logout()">Logout</button></div>';return}}}
  const day=new Date().getDate();window._rows={purchases:d.purchases,sales:d.sales,expenses:d.expenses};
  if(view==='home'){const a=d.ai||{};const daily=a.daily_sales||[];const mx=Math.max(...daily.map(x=>x.sale),1);const w=scoreWords(a);
@@ -1173,7 +1190,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   const hr=new Date().getHours();const greet=hr<12?'Good morning':hr<17?'Good afternoon':'Good evening';
   const rems=(a.reminders||[]).slice(0,3);const actCount=(a.reminders||[]).length+lowModels.length;
   const weekTotal=daily.reduce((x,y)=>x+y.sale,0);const dayNames=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-  app.innerHTML='<div class=accessSlot></div><div class=hisaab><div class=firm>'+esc((U&&U.firm_name)||'Retailer')+'</div><h1>'+greet+' — today’s account</h1><div class=hisaabGrid><div><small>Today’s sale</small><b class=amberNum data-count="'+todaySale+'" data-prefix="₹">₹0</b></div><div><small>'+t('toCollect')+'</small><b data-count="'+collect+'" data-prefix="₹">₹0</b></div><div><small>'+t('stockLeft')+'</small><b data-count="'+d.stock_left+'">0</b></div></div></div>'
+  app.innerHTML='<div class=accessSlot data-access=alert></div><div class=hisaab><div class=firm>'+esc((U&&U.firm_name)||'Retailer')+'</div><h1>'+greet+' — today’s account</h1><div class=hisaabGrid><div><small>Today’s sale</small><b class=amberNum data-count="'+todaySale+'" data-prefix="₹">₹0</b></div><div><small>'+t('toCollect')+'</small><b data-count="'+collect+'" data-prefix="₹">₹0</b></div><div><small>'+t('stockLeft')+'</small><b data-count="'+d.stock_left+'">0</b></div></div></div>'
   +'<div class=actionGrid><button class="actBtn actBill" onclick="sellModel(\\'\\')"><span>🧾</span>'+t('makeBill')+'<small>Customer · model · amount</small></button><button class="actBtn actStock" onclick="go(\\'buy\\')"><span>📦</span>'+t('stockIn')+'<small>Goods received from manufacturer</small></button><button class="actBtn actDues" onclick="go(\\'whatsapp\\')"><span>💬</span>'+t('whatsapp')+' · '+rs(collect)+'<small>'+(a.reminders?a.reminders.length:0)+' customer(s) to collect from</small></button><button class="actBtn actAi" onclick="openAi()"><span>✦</span>Naiyer AI<small>'+(actCount?actCount+' task(s) ready today':'Today’s work is ready')+'</small></button></div>'
   +(rems.length?'<h3 class=sectionHead>'+t('toCollect')+' — reminders ready</h3><div class=card style="padding:8px 20px">'+rems.map(x=>'<div class=dueRow><div class=avatar>'+esc(String(x.customer||'?').trim().charAt(0).toUpperCase())+'</div><div class=grow><b>'+esc(x.customer)+'</b><br><span class=muted>'+x.bills+' bill(s) · '+x.days+' day(s) old</span></div><span style="text-align:right"><b>'+rs(x.amount)+'</b><br>'+(x.phone?'<a target="_blank" href="'+waLink(x.phone,x.message)+'"><button class=wabtn style="padding:9px 16px;margin-top:6px">WhatsApp</button></a>':'<span class=muted>no number</span>')+'</span></div>').join('')+'</div>':'')
   +(!hasF('low_stock')?lockCard('low_stock'):(lowModels.length?'<div class="lowstrip '+(lowModels.some(x=>x[1]<=1)?'red':'amber')+'"><div style="padding-top:10px;font-weight:900">⚠ '+t('lowStock')+'</div>'+lowModels.map(([k,v])=>'<div class=lowrow data-m="'+esc(k)+'" onclick="sellModel(this.dataset.m)"><span>'+esc(k)+'</span>'+qtyBadge(v)+'</div>').join('')+'</div>':''))
@@ -1231,7 +1248,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +card('pro',['Everything in Basic','Full Naiyer AI chat — type and it does the work','Profit and CA/GST report','Automatic WhatsApp reminders from the NM number (500/month)'],'Automatic WhatsApp setup is done by the NM team and is not live yet — until then reminders are one-tap from your phone.')
   +card('premium',['Everything in Pro','Automatic WhatsApp on your own number (fair-use)','Priority support'],'Own-number automatic WhatsApp setup is done by the NM team and is not live yet.');checkPayConfig()}
  if(view==='support'){const sup=window._sup||(window._sup=(await api('/api/support')).support);app.innerHTML='<div class=card><h2>Help / Support</h2><p class=muted>Write your problem; the NM team will reply here. Open this page again to see the reply.</p><input id=supmsg placeholder="Write your problem…"><button onclick="sendSupport()">Send to NM Team</button></div><div class=card><h3>My messages</h3>'+(sup.map(x=>'<div style="padding:10px 0;border-bottom:1px solid #f1f5f9"><b>You:</b> '+esc(x.message)+'<br>'+(x.reply?'<b style="color:#0e7c72">NM Team:</b> '+esc(x.reply):'<span class=muted>Waiting for reply…</span>')+'</div>').join('')||'<p class=muted>No messages yet.</p>')+'</div>'}
- if(view==='security'){const a=window._act||(window._act=(await api('/api/activity')).activity);app.innerHTML='<div class=accessSlot></div><div class=card><h2>Security</h2><input id=newpin type="password" inputmode=numeric placeholder="New PIN 4-6 digits"><button onclick="setPin()">Set PIN</button> <button class=ghost onclick="setPin(true)">Remove PIN</button><p class=muted>Auto-lock after 5 minutes.</p><button class=ghost onclick="backup()">Download Data Backup</button><h3>Activity</h3>'+a.map(x=>'<div class=row><span>'+esc(x.action)+' '+esc(x.detail)+'</span><span class=muted>'+esc(x.created_at.slice(0,10))+'</span></div>').join('')+'</div>';loadAccessCards()}
+ if(view==='security'){const a=window._act||(window._act=(await api('/api/activity')).activity);app.innerHTML='<div class=accessSlot data-access=full></div><div class=card><h2>Security</h2><input id=newpin type="password" inputmode=numeric placeholder="New PIN 4-6 digits"><button onclick="setPin()">Set PIN</button> <button class=ghost onclick="setPin(true)">Remove PIN</button><p class=muted>Auto-lock after 5 minutes.</p><button class=ghost onclick="backup()">Download Data Backup</button><h3>Activity</h3>'+a.map(x=>'<div class=row><span>'+esc(x.action)+' '+esc(x.detail)+'</span><span class=muted>'+esc(x.created_at.slice(0,10))+'</span></div>').join('')+'</div>';loadAccessCards()}
 }
 function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Enter your email first');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Enter a correct email');return null}if(!password){alert('Enter your password first');return null}return{email,password}}
 async function login(){const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
@@ -1346,7 +1363,7 @@ async function payOnline(plan,cycle,btn){btn.disabled=true;const msg=$('payMsg')
 async function requestPlan(plan,cycle){const utr=prompt('Pay by UPI first, then enter the transaction ID (UTR). You can also leave it blank and share it on support.');if(utr===null)return;try{const d=await api('/api/plan/request','POST',{plan,cycle,utr});alert(d.message)}catch(e){alert(e.message)}}
 async function sendSupport(){const m=$('supmsg').value.trim();if(!m){alert('Write the message first');return}await api('/api/support','POST',{message:m});window._sup=null;alert('Sent. The NM team will reply here.');render()}
 async function saveBuy(){const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}}
-async function saveSell(){const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0 (in More details)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo({top:0,behavior:'smooth'})}
+async function saveSell(){const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,rec=parseFloat($('received').value)||0,rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0 (in More details)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:$('pm').value,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+', Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo(0,0)}
 async function saveExp(){DC=null;await api(EDIT&&EDIT.kind==='expenses'?'/api/expenses/'+EDIT.id:'/api/expenses',EDIT&&EDIT.kind==='expenses'?'PUT':'POST',{category:$('cat').value,amount:$('amt').value,payment_method:$('pm').value,note:$('note').value,date:$('date').value,slip_photo:await photo($('photo'))});EDIT=null;go('home')}
 async function viewPhoto(k,id){const d=await api('/api/bill-photo?type='+k+'&id='+id);$('ph').innerHTML='<img src="'+esc(d.photo)+'" style="max-width:100%;border-radius:12px">'}
 async function saveFirm(){await api('/api/firm','POST',{firm_name:$('firmname').value,gstin:$('gstin').value,address:$('addr').value,phone:$('fphone').value,ca_name:$('caname').value,ca_whatsapp:$('cawa').value});U=(await api('/api/me')).user;alert('Saved')}
