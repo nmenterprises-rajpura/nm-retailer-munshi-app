@@ -1191,13 +1191,14 @@ async function register(){const v=authVals();if(!v)return;if(v.password.length<6
 let _googleInit=false;
 async function onGoogleCredential(resp){try{const firmEl=$('firm');const d=await api('/api/auth/google','POST',{credential:resp.credential,firm_name:firmEl?firmEl.value.trim():''});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}}
 async function initGoogleLogin(){const box=$('googleBtn');if(!box)return;const msg=$('googleMsg');try{
- if(msg)msg.textContent='Loading Google login...';
+ if(msg)msg.textContent='';
  const cfg=await api('/api/auth/google/config');
- if(!cfg.enabled||!cfg.client_id){if(msg)msg.textContent='Google login coming soon - email login works.';return}
+ if(!cfg.enabled||!cfg.client_id){box.innerHTML='';if(msg)msg.textContent='Google login coming soon - email login works.';return}
  const draw=()=>{try{if(!_googleInit){google.accounts.id.initialize({client_id:cfg.client_id,callback:onGoogleCredential});_googleInit=true}
   const b=$('googleBtn');if(!b)return;b.innerHTML='';
   google.accounts.id.renderButton(b,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',width:Math.min(360,Math.max(240,b.clientWidth||320))});
-  setTimeout(()=>{const bb=$('googleBtn'),mm=$('googleMsg');if(bb&&!bb.querySelector('iframe')){bb.innerHTML='<button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button>';if(mm)mm.textContent='Google button could not load in this browser. Tap Continue with Google to retry, open in Safari/Chrome, or use email login.'}else if(mm)mm.textContent=''},2500);
+  const m0=$('googleMsg');if(m0)m0.textContent='';
+  let tries=0;const poll=setInterval(()=>{tries++;const bb=$('googleBtn'),mm=$('googleMsg');if(!bb){clearInterval(poll);return}if(bb.querySelector('iframe')){if(mm)mm.textContent='';clearInterval(poll)}else if(tries>=25){clearInterval(poll);bb.innerHTML='<button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button>';if(mm)mm.textContent='Google button could not load in this browser. Tap Continue with Google to retry, open in Safari/Chrome, or use email login.'}},100);
  }catch(e){const mm=$('googleMsg');if(mm)mm.textContent='Google login could not load. Tap Continue with Google to retry, or use email login.'}};
  if(window.google&&google.accounts&&google.accounts.id)draw();
  else{const sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.async=true;
