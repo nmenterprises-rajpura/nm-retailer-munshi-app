@@ -60,7 +60,7 @@ async function verifyGoogleCredential(credential,clientId){
  return claims}
 
 const SCHEMA=[
-"CREATE TABLE IF NOT EXISTS munshi_users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('nm_admin','retailer')),firm_name TEXT DEFAULT '',gstin TEXT DEFAULT '',address TEXT DEFAULT '',phone TEXT DEFAULT '',ca_name TEXT DEFAULT '',ca_whatsapp TEXT DEFAULT '',pin_hash TEXT DEFAULT '',plan TEXT DEFAULT 'free',plan_expires_at TEXT DEFAULT '',plan_cycle TEXT DEFAULT '',google_sub TEXT DEFAULT '',consent_at TEXT DEFAULT '',onboarding_done INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL)",
+"CREATE TABLE IF NOT EXISTS munshi_users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('nm_admin','retailer')),firm_name TEXT DEFAULT '',gstin TEXT DEFAULT '',address TEXT DEFAULT '',phone TEXT DEFAULT '',ca_name TEXT DEFAULT '',ca_whatsapp TEXT DEFAULT '',pin_hash TEXT DEFAULT '',plan TEXT DEFAULT 'free',plan_expires_at TEXT DEFAULT '',plan_cycle TEXT DEFAULT '',google_sub TEXT DEFAULT '',consent_at TEXT DEFAULT '',onboarding_done INTEGER NOT NULL DEFAULT 1,frozen INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS munshi_plan_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,plan TEXT NOT NULL,cycle TEXT DEFAULT 'monthly',utr TEXT DEFAULT '',status TEXT DEFAULT 'pending',created_at TEXT NOT NULL,decided_at TEXT DEFAULT '',method TEXT DEFAULT 'upi_utr',amount INTEGER DEFAULT 0,razorpay_order_id TEXT DEFAULT '',razorpay_payment_id TEXT DEFAULT '',paid_at TEXT DEFAULT '')",
 "CREATE TABLE IF NOT EXISTS munshi_sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS munshi_manufacturers(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,name TEXT NOT NULL,phone TEXT DEFAULT '',gstin TEXT DEFAULT '',created_at TEXT NOT NULL,UNIQUE(user_id,name))",
@@ -76,7 +76,8 @@ const SCHEMA=[
 // and are preserved across recomputes. qty_delta/value_delta are signed;
 // value_delta is the change in inventory value at cost (ex-GST taxable cost).
 "CREATE TABLE IF NOT EXISTS munshi_inventory_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,model TEXT NOT NULL,type TEXT NOT NULL,qty_delta REAL NOT NULL,unit_cost REAL NOT NULL DEFAULT 0,value_delta REAL NOT NULL DEFAULT 0,given_unit_cost REAL,amount REAL NOT NULL DEFAULT 0,ref_type TEXT NOT NULL DEFAULT 'manual',ref_id INTEGER,date TEXT NOT NULL,note TEXT DEFAULT '',cost_known INTEGER NOT NULL DEFAULT 1,balance_qty REAL NOT NULL DEFAULT 0,balance_value REAL NOT NULL DEFAULT 0,seq INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
-"CREATE INDEX IF NOT EXISTS idx_munshi_ledger_user ON munshi_inventory_ledger(user_id,seq)"];
+"CREATE INDEX IF NOT EXISTS idx_munshi_ledger_user ON munshi_inventory_ledger(user_id,seq)",
+"CREATE TABLE IF NOT EXISTS munshi_access_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,request_id TEXT NOT NULL,reason TEXT DEFAULT '',scope TEXT DEFAULT '',requested_by TEXT DEFAULT '',status TEXT DEFAULT 'pending',grant_expires_at TEXT DEFAULT '',created_at TEXT NOT NULL,decided_at TEXT DEFAULT '',UNIQUE(user_id,request_id))"];
 const schemaReadyByDb=new WeakMap();
 // Live bug (2026-12-25): register inserted the user row then 500'd, retry
 // said "already exists", login always 500. Cause: live D1 already had a
@@ -110,7 +111,7 @@ async function migrateOld(db){
    const sel=cols.map(c=>oldCols.includes(c)?c:(c==='role'?"'retailer'":(c==='created_at'||c==='expires_at'||c==='date')?`'${now()}'`:"''"));
    await db.prepare(`INSERT OR IGNORE INTO ${newT}(${cols.join(',')}) SELECT ${sel.join(',')} FROM ${oldT}`).run();
   }catch(e){console.error('migrate',oldT,e&&e.message)}}}
-function ensureSchema(db){let pr=schemaReadyByDb.get(db);if(!pr){pr=(async()=>{await Promise.all(SCHEMA.map(q=>db.prepare(q).run()));await migrateOld(db);const cols=await tableCols(db,'munshi_users');for(const[c,def]of[['plan',"TEXT DEFAULT 'free'"],['plan_expires_at',"TEXT DEFAULT ''"],['plan_cycle',"TEXT DEFAULT ''"],['google_sub',"TEXT DEFAULT ''"],['consent_at',"TEXT DEFAULT ''"]])if(!cols.includes(c))await db.prepare(`ALTER TABLE munshi_users ADD COLUMN ${c} ${def}`).run();
+function ensureSchema(db){let pr=schemaReadyByDb.get(db);if(!pr){pr=(async()=>{await Promise.all(SCHEMA.map(q=>db.prepare(q).run()));await migrateOld(db);const cols=await tableCols(db,'munshi_users');for(const[c,def]of[['plan',"TEXT DEFAULT 'free'"],['plan_expires_at',"TEXT DEFAULT ''"],['plan_cycle',"TEXT DEFAULT ''"],['google_sub',"TEXT DEFAULT ''"],['consent_at',"TEXT DEFAULT ''"],['frozen','INTEGER NOT NULL DEFAULT 0']])if(!cols.includes(c))await db.prepare(`ALTER TABLE munshi_users ADD COLUMN ${c} ${def}`).run();
  // Onboarding flag (2026-12-29): column pehli baar bane to DEFAULT 0 rakho,
  // phir email/admin purane accounts ko done mark karo. Sirf purane
  // Google-se-bane accounts (jinse firm details/consent kabhi manga hi nahi
@@ -153,7 +154,7 @@ const hasFeature=(u,f)=>PLAN_RANK[planOf(u)]>=PLAN_RANK[FEATURE_PLAN[f]||'premiu
 const lockMsg=f=>{const need=FEATURE_PLAN[f],label={whatsapp_reminder:'One-tap WhatsApp reminders',low_stock:'Low-stock alerts',naiyer_chat:'Naiyer AI chat',report:'Profit and CA/GST report'}[f]||'This feature';return label+' is in the '+PLANS[need].name+' plan (₹'+PLANS[need].monthly+'/month or ₹'+PLANS[need].yearly.toLocaleString('en-IN')+'/year). See Plans in the app to upgrade.'};
 const lockResp=f=>J({error:lockMsg(f),locked:true,feature:f,plan_needed:FEATURE_PLAN[f],price_monthly:PLANS[FEATURE_PLAN[f]].monthly,price_yearly:PLANS[FEATURE_PLAN[f]].yearly},403);
 const aiUseCv=new Map();
-const pub=u=>({id:u.id,email:u.email,role:u.role,google_linked:!!u.google_sub,needs_onboarding:u.role==='retailer'&&(u.onboarding_done===0||u.onboarding_done==='0'),firm_name:u.firm_name,gstin:u.gstin,address:u.address,phone:u.phone,ca_name:u.ca_name,ca_whatsapp:u.ca_whatsapp,has_pin:!!u.pin_hash,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',plan_cycle:u.plan_cycle||''});
+const pub=u=>({id:u.id,email:u.email,role:u.role,google_linked:!!u.google_sub,needs_onboarding:u.role==='retailer'&&(u.onboarding_done===0||u.onboarding_done==='0'),firm_name:u.firm_name,gstin:u.gstin,address:u.address,phone:u.phone,ca_name:u.ca_name,ca_whatsapp:u.ca_whatsapp,has_pin:!!u.pin_hash,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',plan_cycle:u.plan_cycle||'',frozen:!!(u.frozen===1||u.frozen==='1'||u.frozen===true)});
 // ---- Razorpay helpers (IronVault pattern; secrets sirf env se, kabhi
 // code/browser/chat me nahi — PAYMENT-SETUP.md). Teeno set ho tabhi
 // online payment on; ek bhi missing -> saaf 503 + UPI UTR rasta. ----
@@ -274,10 +275,144 @@ function onboardingDetails(b){
  if(phone&&(digits.length<10||digits.length>15))error='Enter a correct phone / WhatsApp number, or leave it blank.';
  else if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin))error='GSTIN format looks wrong. Check it, or leave it blank.';
  return{firm_name,phone,address,gstin,error}}
+
+// ===== Unified NM Admin internal API (2026-12-30) =====
+// nm-admin reaches these routes through a Cloudflare service binding with
+// header x-nm-internal-token. The secret is ADMIN_INTERNAL_TOKEN (same value
+// on nm-admin / IronVault / CounterVault, set in the dashboard only). If the
+// per-app secret ADMIN_INTERNAL_TOKEN_COUNTERVAULT is set it must match
+// instead -- there is no fallback to the shared secret. Secrets shorter
+// than 32 characters fail closed. A normal login session (even nm_admin)
+// cannot use the internal-only routes; shared routes (plan-request
+// approve/reject, support reply) use the token when the header is present
+// and keep the existing session path when it is absent.
+const isFrozen=u=>!!u&&u.role==='retailer'&&(u.frozen===1||u.frozen==='1'||u.frozen===true);
+function internalTokenOk(req,env){
+ const perApp=('ADMIN_INTERNAL_TOKEN_COUNTERVAULT' in env)&&env.ADMIN_INTERNAL_TOKEN_COUNTERVAULT!==null&&env.ADMIN_INTERNAL_TOKEN_COUNTERVAULT!==undefined;
+ const expected=String(perApp?env.ADMIN_INTERNAL_TOKEN_COUNTERVAULT:(env.ADMIN_INTERNAL_TOKEN||''));
+ const given=String(req.headers.get('x-nm-internal-token')||'');
+ if(expected.length<32||given.length<32)return false;
+ let diff=expected.length^given.length;
+ const n=Math.max(expected.length,given.length);
+ for(let i=0;i<n;i++)diff|=(expected.charCodeAt(i)||0)^(given.charCodeAt(i)||0);
+ return diff===0}
+const clientOut=u=>({id:u.id,name:u.firm_name||'',firm_name:u.firm_name||'',email:u.email,phone:u.phone||'',city:'',address:u.address||'',plan:planOf(u),plan_expires_at:u.plan_expires_at||'',plan_cycle:u.plan_cycle||'',status:isFrozen(u)?'frozen':'active',frozen:isFrozen(u),created_at:u.created_at});
+// Atomic pending->decided claim shared by the session admin UI and the
+// internal-token route: only the first caller wins, so a plan can never be
+// activated twice. Returns an HTTP-ready {status,body}.
+async function decidePlanRequest(db,id,action,actorId){
+ const rq=await db.prepare('SELECT * FROM munshi_plan_requests WHERE id=?').bind(id).first();
+ if(!rq)return{status:404,body:{error:'Request not found'}};
+ const claim=await db.prepare('UPDATE munshi_plan_requests SET status=?,decided_at=? WHERE id=? AND status=?').bind(action==='approve'?'approved':'rejected',now(),id,'pending').run();
+ if(!claim.meta||!claim.meta.changes)return{status:409,body:{error:'This request is already decided. Plan not changed again.'}};
+ if(action==='approve'){const months=rq.cycle==='yearly'?12:1;const exp=new Date(Date.now()+months*30*864e5).toISOString();
+  await db.prepare('UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=?').bind(rq.plan,exp,rq.cycle||'monthly',rq.user_id).run()}
+ await log(db,actorId||rq.user_id,'plan_request_'+action,'request '+id+(actorId?'':' via NM Admin'));
+ return{status:200,body:{ok:true,status:action==='approve'?'approved':'rejected',request_id:id,client_id:rq.user_id,plan:rq.plan}}}
+async function setClientPlan(db,id,plan,cycle,monthsIn,actorId){
+ const months=plan==='free'?0:(cycle==='yearly'?12:Math.max(1,Math.min(24,parseInt(monthsIn)||1)));
+ const exp=months?new Date(Date.now()+months*30*864e5).toISOString():'';
+ const r=await db.prepare("UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=? AND role='retailer'").bind(plan,exp,plan==='free'?'':cycle,id).run();
+ if(!r.meta||!r.meta.changes)return null;
+ await log(db,actorId||id,'plan_change','user '+id+' -> '+plan+' '+cycle+(actorId?'':' via NM Admin'));
+ return{ok:true,changed:r.meta.changes,plan,plan_expires_at:exp,plan_cycle:plan==='free'?'':cycle}}
+async function replySupport(db,id,text,actorId){
+ const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(text,now(),id).run();
+ if(!r.meta||!r.meta.changes)return null;
+ await log(db,actorId,'support_reply','ticket '+id+(actorId?'':' via NM Admin'));
+ return{ok:true,changed:r.meta.changes,status:'replied'}}
+// Internal-only paths (token required, session never enough). Shared paths
+// are handled here only when the token header is present.
+function isInternalAdminPath(p,req){
+ if(req.headers.get('x-nm-internal-token')!==null&&p.startsWith('/api/admin/')&&p!=='/api/admin/overview'&&!/^\/api\/admin\/users\/\d+\/plan$/.test(p))return true;
+ return p==='/api/admin/summary'||p==='/api/admin/clients'||p==='/api/admin/plan-requests'||
+  p==='/api/admin/support'||p==='/api/admin/access-request-notify'||p==='/api/admin/access-requests'||
+  /^\/api\/admin\/clients\/\d+(\/(plan|freeze|delete))?$/.test(p)||
+  /^\/api\/admin\/support\/\d+\/close$/.test(p)}
+async function internalAdminApi(req,env,url){
+ const db=env.DB,p=url.pathname;
+ if(!internalTokenOk(req,env))return J({error:'Internal token required'},401);
+ if(p==='/api/admin/summary'&&req.method==='GET'){
+  const users=(await db.prepare("SELECT plan,plan_expires_at,role FROM munshi_users WHERE role='retailer'").all()).results;
+  const earn=await db.prepare("SELECT COALESCE(SUM(amount),0) total FROM munshi_plan_requests WHERE status='approved' AND (date(decided_at,'+5 hours','+30 minutes')=? OR date(paid_at,'+5 hours','+30 minutes')=?)").bind(today(),today()).first();
+  const sup=await db.prepare("SELECT COUNT(*) c FROM munshi_support WHERE status='open'").first();
+  return J({ok:true,connected:true,app:'countervault',clients:users.length,
+   paid_clients:users.filter(x=>planOf(x)!=='free').length,
+   today_earning:Number((earn&&earn.total)||0),support_open:Number((sup&&sup.c)||0)})}
+ if(p==='/api/admin/clients'&&req.method==='GET'){
+  const rows=(await db.prepare("SELECT id,email,role,firm_name,phone,address,plan,plan_expires_at,plan_cycle,frozen,created_at FROM munshi_users WHERE role='retailer' ORDER BY id DESC").all()).results;
+  return J({ok:true,clients:rows.map(clientOut)})}
+ if(p==='/api/admin/plan-requests'&&req.method==='GET'){
+  const rows=(await db.prepare("SELECT r.id,r.user_id,r.plan,r.cycle,r.amount,r.utr,r.method,r.status,r.created_at,r.decided_at,r.paid_at,u.email,u.firm_name FROM munshi_plan_requests r JOIN munshi_users u ON u.id=r.user_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 200").all()).results;
+  return J({ok:true,plan_requests:rows.map(r=>({id:r.id,client_id:r.user_id,client_name:r.firm_name||'',email:r.email,plan:r.plan,cycle:r.cycle||'monthly',amount:Number(r.amount||0),utr:r.utr||'',method:r.method||'upi_utr',status:r.status,created_at:r.created_at,decided_at:r.decided_at||'',paid_at:r.paid_at||''}))})}
+ const prm=p.match(/^\/api\/admin\/plan-requests\/(\d+)\/(approve|reject)$/);
+ if(prm&&req.method==='POST'){const out=await decidePlanRequest(db,+prm[1],prm[2],null);return J(out.body,out.status)}
+ if(p==='/api/admin/support'&&req.method==='GET'){
+  const rows=(await db.prepare("SELECT s.id,s.user_id,s.message,s.reply,s.status,s.created_at,s.replied_at,u.email,u.firm_name FROM munshi_support s JOIN munshi_users u ON u.id=s.user_id ORDER BY CASE WHEN s.status='open' THEN 0 ELSE 1 END,s.id DESC LIMIT 200").all()).results;
+  return J({ok:true,support:rows.map(r=>({id:r.id,client_id:r.user_id,message:r.message,reply:r.reply||'',email:r.email,client_name:r.firm_name||'',status:r.status,created_at:r.created_at,replied_at:r.replied_at||''}))})}
+ const srm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);
+ if(srm&&req.method==='POST'){const b=await bodyJson(req);const text=str(b.message!==undefined?b.message:b.reply,2000);
+  if(!text)return J({error:'Write the reply first'},400);
+  const out=await replySupport(db,+srm[1],text,null);
+  return out?J(out):J({error:'Ticket not found'},404)}
+ const scm=p.match(/^\/api\/admin\/support\/(\d+)\/close$/);
+ if(scm&&req.method==='POST'){
+  // Close semantics: status becomes 'closed' (reply sets 'replied').
+  // support_open counts only status='open'. Closing twice is a no-op.
+  const r=await db.prepare("UPDATE munshi_support SET status='closed' WHERE id=? AND status<>'closed'").bind(+scm[1]).run();
+  if(r.meta&&r.meta.changes){await log(db,null,'support_close','ticket '+scm[1]+' via NM Admin');return J({ok:true,status:'closed'})}
+  const exists=await db.prepare('SELECT id FROM munshi_support WHERE id=?').bind(+scm[1]).first();
+  return exists?J({ok:true,status:'closed',already_closed:true}):J({error:'Ticket not found'},404)}
+ if(p==='/api/admin/access-request-notify'&&req.method==='POST'){
+  const b=await bodyJson(req);const clientId=parseInt(b.client_id)||0;
+  const client=await db.prepare("SELECT id,role FROM munshi_users WHERE id=?").bind(clientId).first();
+  if(!client||client.role!=='retailer')return J({error:'Client not found'},404);
+  const requestId=str(b.request_id,120)||('cv-'+randToken(8));
+  const reason=str(b.reason,500)||'NM admin is requesting access to your account data.';
+  const r=await db.prepare("INSERT OR IGNORE INTO munshi_access_requests(user_id,request_id,reason,scope,requested_by,status,created_at) VALUES(?,?,?,?,?,'pending',?)")
+   .bind(clientId,requestId,reason,str(b.scope,200),str(b.requested_by,120),now()).run();
+  const row=await db.prepare('SELECT id,status FROM munshi_access_requests WHERE user_id=? AND request_id=?').bind(clientId,requestId).first();
+  if(r.meta&&r.meta.changes)await log(db,clientId,'access_requested','NM Admin asked for access: '+reason);
+  return J({ok:true,stored:true,id:row?row.id:null,request_id:requestId,status:row?row.status:'pending',duplicate:!(r.meta&&r.meta.changes)})}
+ if(p==='/api/admin/access-requests'&&req.method==='GET'){
+  const rows=(await db.prepare("SELECT a.id,a.user_id,a.request_id,a.reason,a.scope,a.requested_by,a.status,a.grant_expires_at,a.created_at,a.decided_at,u.email,u.firm_name FROM munshi_access_requests a JOIN munshi_users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 200").all()).results;
+  return J({ok:true,access_requests:rows.map(r=>({id:r.id,client_id:r.user_id,request_id:r.request_id,reason:r.reason,scope:r.scope,requested_by:r.requested_by,status:r.status,grant_expires_at:r.grant_expires_at||'',created_at:r.created_at,decided_at:r.decided_at||'',email:r.email,client_name:r.firm_name||''}))})}
+ const cm=p.match(/^\/api\/admin\/clients\/(\d+)(?:\/(plan|freeze|delete))?$/);
+ if(cm){
+  const id=+cm[1],action=cm[2]||'';
+  const client=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(id).first();
+  if(!client)return J({error:'Client not found'},404);
+  if(!action&&req.method==='GET'){
+   if(client.role!=='retailer')return J({error:'Client not found'},404);
+   const counts={};for(const t of['munshi_purchases','munshi_sales','munshi_expenses','munshi_support','munshi_plan_requests']){
+    const c=await db.prepare(`SELECT COUNT(*) c FROM ${t} WHERE user_id=?`).bind(id).first();counts[t.replace('munshi_','')]=Number((c&&c.c)||0)}
+   return J({ok:true,client:{...clientOut(client),gstin:client.gstin||'',role:client.role,counts}})}
+  if(action&&client.role==='nm_admin')return J({error:'The NM admin account cannot be changed here'},403);
+  if(action==='plan'&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');
+   if(!PLANS[plan])return J({error:'Choose a correct plan'},400);
+   const cycle=(b.billing||b.cycle)==='yearly'?'yearly':'monthly';
+   const out=await setClientPlan(db,id,plan,cycle,b.months,null);
+   return out?J({...out,id}):J({error:'Retailer not found'},404)}
+  if(action==='freeze'&&req.method==='POST'){const b=await bodyJson(req);
+   if(typeof b.frozen!=='boolean')return J({error:'Send frozen as true or false'},400);
+   await db.prepare('UPDATE munshi_users SET frozen=? WHERE id=?').bind(b.frozen?1:0,id).run();
+   if(b.frozen)await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(id).run();
+   await log(db,id,b.frozen?'account_frozen':'account_unfrozen','via NM Admin');
+   return J({ok:true,id,frozen:b.frozen,status:b.frozen?'frozen':'active'})}
+  if(action==='delete'&&req.method==='POST'){const b=await bodyJson(req);
+   if(b.confirm!==true)return J({error:'Send confirm:true to delete this client and all their data'},400);
+   for(const t of['munshi_sessions','munshi_inventory_ledger','munshi_purchases','munshi_sales','munshi_expenses','munshi_manufacturers','munshi_plan_requests','munshi_support','munshi_access_requests','munshi_activity_log'])
+    await db.prepare(`DELETE FROM ${t} WHERE user_id=?`).bind(id).run();
+   await db.prepare('DELETE FROM munshi_users WHERE id=?').bind(id).run();
+   await log(db,null,'client_deleted','client '+id+' ('+(client.firm_name||client.email)+') deleted via NM Admin');
+   return J({ok:true,deleted:true,id})}
+  return J({error:'Not found'},404)}
+ return J({error:'Not found'},404)}
 async function api(req,env,url){
  const db=env.DB,p=url.pathname;
  if(Number(req.headers.get('content-length')||0)>2600000)return J({error:'Request is too large'},413);
  await ensureSchema(db);await seedAdmin(env);
+ if(isInternalAdminPath(p,req))return internalAdminApi(req,env,url);
  if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);
   const ip=req.headers.get('cf-connecting-ip');if(ip&&rateLimited('register:'+ip,20,3600e3))return J({error:'Too many accounts from this connection. Try again later.'},429);
   if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);
@@ -288,7 +423,7 @@ async function api(req,env,url){
   let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now()).run()}
   catch(e){return J({error:'Account already exists. Please login.'},409)}
   const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
- if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);if(guessBlocked('login:'+b.email))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail('login:'+b.email);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk('login:'+b.email);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
+ if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);if(guessBlocked('login:'+b.email))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail('login:'+b.email);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk('login:'+b.email);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
  // Google login: client_id public hai (secret nahi). GOOGLE_CLIENT_ID
  // var set na ho to button honest-disabled + yahan saaf 503. NM admin
  // Google se kabhi andar nahi aayega.
@@ -305,6 +440,7 @@ async function api(req,env,url){
   let u=await db.prepare('SELECT * FROM munshi_users WHERE google_sub=?').bind(claims.sub).first()
    ||await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(email).first();
   if(u&&u.role==='nm_admin')return J({ok:false,code:'google_admin_account',error:'This Gmail is the NM admin account, so it cannot open a shop. Tap Continue with Google and choose a different Gmail for your shop, or login with email below.'},403);
+  if(isFrozen(u))return J({ok:false,code:'account_frozen',error:'Your account is frozen by NM Enterprises. Please contact support.'},403);
   if(u&&u.google_sub&&u.google_sub!==claims.sub)return J({error:'This email is linked to a different Google account.'},409);
   // Onboarding step (2026-12-29): naya Google account firm details +
   // consent ke bina NAHI banta (pehle firm_name me bande ka naam pad jata
@@ -371,22 +507,34 @@ async function api(req,env,url){
   const done=await activatePaidOrder(db,order,payment.id,'webhook',null);
   return J({ok:true,duplicate:!done})}
  const u=await auth(req,env);if(!u)return J({error:'Login required'},401);
+ if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);
+ if(p==='/api/access-requests'&&req.method==='GET'){
+  const rows=(await db.prepare('SELECT id,request_id,reason,scope,requested_by,status,grant_expires_at,created_at FROM munshi_access_requests WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results;
+  return J({ok:true,requests:rows.filter(r=>r.status==='pending').map(r=>({id:r.id,request_id:r.request_id,reason:r.reason,scope:r.scope,requested_by:r.requested_by,requested_at:r.created_at})),grants:rows.filter(r=>r.status==='allowed'&&r.grant_expires_at>now()).map(r=>({id:r.id,request_id:r.request_id,reason:r.reason,scope:r.scope,grant_expires_at:r.grant_expires_at}))})}
+ const adm2=p.match(/^\/api\/access-requests\/(\d+)\/(decision|revoke)$/);
+ if(adm2&&req.method==='POST'){const row=await db.prepare('SELECT * FROM munshi_access_requests WHERE id=? AND user_id=?').bind(+adm2[1],u.id).first();
+  if(!row)return J({error:'Access request not found'},404);
+  if(adm2[2]==='revoke'){if(row.status!=='allowed')return J({error:'This access is not active'},409);
+   await db.prepare("UPDATE munshi_access_requests SET status='revoked',grant_expires_at='',decided_at=? WHERE id=?").bind(now(),row.id).run();
+   await log(db,u.id,'access_revoked','request '+row.request_id);return J({ok:true,status:'revoked'})}
+  const b=await bodyJson(req);if(row.status!=='pending')return J({error:'This request is already decided'},409);
+  if(b.decision==='deny'){await db.prepare("UPDATE munshi_access_requests SET status='denied',decided_at=? WHERE id=? AND status='pending'").bind(now(),row.id).run();
+   await log(db,u.id,'access_denied','request '+row.request_id);return J({ok:true,status:'denied'})}
+  if(b.decision!=='allow')return J({error:'Choose Allow or Deny'},400);
+  const minutes=Math.max(15,Math.min(1440,parseInt(b.minutes)||60));
+  const exp=new Date(Date.now()+minutes*60e3).toISOString();
+  await db.prepare("UPDATE munshi_access_requests SET status='allowed',grant_expires_at=?,decided_at=? WHERE id=? AND status='pending'").bind(exp,now(),row.id).run();
+  await log(db,u.id,'access_allowed','request '+row.request_id+' for '+minutes+' minutes');
+  return J({ok:true,status:'allowed',grant_expires_at:exp})}
  if(p.startsWith('/api/admin/')){if(u.role!=='nm_admin'){await log(db,u.id,'admin_denied',p);return J({error:'Forbidden'},403)}
-   if(p==='/api/admin/overview'&&req.method==='GET'){const users=(await db.prepare('SELECT id,email,role,firm_name,phone,plan,plan_expires_at,plan_cycle,created_at FROM munshi_users ORDER BY id DESC').all()).results;users.forEach(x=>x.plan=planOf(x));const plan_requests=(await db.prepare("SELECT r.*,u.email,u.firm_name FROM munshi_plan_requests r JOIN munshi_users u ON u.id=r.user_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100").all()).results;
+   if(p==='/api/admin/overview'&&req.method==='GET'){const users=(await db.prepare('SELECT id,email,role,firm_name,phone,plan,plan_expires_at,plan_cycle,frozen,created_at FROM munshi_users ORDER BY id DESC').all()).results;users.forEach(x=>x.plan=planOf(x));const plan_requests=(await db.prepare("SELECT r.*,u.email,u.firm_name FROM munshi_plan_requests r JOIN munshi_users u ON u.id=r.user_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100").all()).results;
     const stats={};for(const t of['munshi_purchases','munshi_sales','munshi_expenses']){const rows=(await db.prepare(`SELECT user_id,COUNT(*) c FROM ${t} GROUP BY user_id`).all()).results;rows.forEach(r=>{(stats[r.user_id]=stats[r.user_id]||{})[t]=r.c})}
     const support=(await db.prepare("SELECT s.*,u.email,u.firm_name FROM munshi_support s JOIN munshi_users u ON u.id=s.user_id ORDER BY CASE WHEN s.status='open' THEN 0 ELSE 1 END,s.id DESC LIMIT 100").all()).results;
     const activity=(await db.prepare('SELECT a.action,a.detail,a.created_at,u.email FROM munshi_activity_log a LEFT JOIN munshi_users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30').all()).results;
     return J({users,retailers:users.filter(x=>x.role==='retailer').length,stats,support,activity,plan_requests,open_support:support.filter(x=>x.status==='open').length})}
-   const pm=p.match(/^\/api\/admin\/users\/(\d+)\/plan$/);if(pm&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan])return J({error:'Choose a correct plan'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const months=plan==='free'?0:(cycle==='yearly'?12:Math.max(1,Math.min(24,parseInt(b.months)||1)));const exp=months?new Date(Date.now()+months*30*864e5).toISOString():'';const r=await db.prepare("UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=? AND role='retailer'").bind(plan,exp,plan==='free'?'':cycle,+pm[1]).run();if(!r.meta||!r.meta.changes)return J({error:'Retailer not found'},404);await log(db,u.id,'plan_change','user '+pm[1]+' -> '+plan+' '+cycle);return J({ok:true,changed:r.meta.changes,plan,plan_expires_at:exp})}
-   const prm=p.match(/^\/api\/admin\/plan-requests\/(\d+)\/(approve|reject)$/);if(prm&&req.method==='POST'){
-    const rq=await db.prepare('SELECT * FROM munshi_plan_requests WHERE id=?').bind(+prm[1]).first();if(!rq)return J({error:'Request not found'},404);
-    // Atomic claim: approve+reject race me sirf pehla jeetega, plan
-    // rejected request par activate nahi hoga.
-    const claim=await db.prepare('UPDATE munshi_plan_requests SET status=?,decided_at=? WHERE id=? AND status=?').bind(prm[2]==='approve'?'approved':'rejected',now(),+prm[1],'pending').run();
-    if(!claim.meta||!claim.meta.changes)return J({error:'This request is already decided. Plan not changed again.'},409);
-    if(prm[2]==='approve'){const months=rq.cycle==='yearly'?12:1;const exp=new Date(Date.now()+months*30*864e5).toISOString();await db.prepare('UPDATE munshi_users SET plan=?,plan_expires_at=?,plan_cycle=? WHERE id=?').bind(rq.plan,exp,rq.cycle,rq.user_id).run()}
-    await log(db,u.id,'plan_request_'+prm[2],'request '+prm[1]);return J({ok:true,status:prm[2]==='approve'?'approved':'rejected'})}
-   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);if(!str(b.reply,2000))return J({error:'Write the reply first'},400);const r=await db.prepare("UPDATE munshi_support SET reply=?,status='replied',replied_at=? WHERE id=?").bind(str(b.reply,2000),now(),+sm[1]).run();if(!r.meta||!r.meta.changes)return J({error:'Ticket not found'},404);await log(db,u.id,'support_reply','ticket '+sm[1]);return J({ok:true,changed:r.meta&&r.meta.changes})}
+   const pm=p.match(/^\/api\/admin\/users\/(\d+)\/plan$/);if(pm&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan])return J({error:'Choose a correct plan'},400);const cycle=(b.billing||b.cycle)==='yearly'?'yearly':'monthly';const out=await setClientPlan(db,+pm[1],plan,cycle,b.months,u.id);return out?J(out):J({error:'Retailer not found'},404)}
+   const prm=p.match(/^\/api\/admin\/plan-requests\/(\d+)\/(approve|reject)$/);if(prm&&req.method==='POST'){const out=await decidePlanRequest(db,+prm[1],prm[2],u.id);return J(out.body,out.status)}
+   const sm=p.match(/^\/api\/admin\/support\/(\d+)\/reply$/);if(sm&&req.method==='POST'){const b=await bodyJson(req);const text=str(b.message!==undefined?b.message:b.reply,2000);if(!text)return J({error:'Write the reply first'},400);const out=await replySupport(db,+sm[1],text,u.id);return out?J(out):J({error:'Ticket not found'},404)}
    return J({error:'Not found'},404)}
 
  if(p==='/api/plans'&&req.method==='GET')return J({plans:PLANS,current:planOf(u),plan_expires_at:u.plan_expires_at||'',razorpay_enabled:rzpEnabled(env),manual_upi:true,note:(rzpEnabled(env)?'Pay online securely (Razorpay) and your plan starts after our server verifies the payment. Or pay by UPI UTR and NM Enterprises approves, usually within 24 hours.':'Online payment is not connected yet. Pay by UPI and NM Enterprises approves your plan, usually within 24 hours.')+' Free keeps working until then. Automatic WhatsApp is set up by the NM team and is not live yet.'});
@@ -929,19 +1077,17 @@ const _busy=new Set();async function once(key,fn){if(_busy.has(key))return;_busy
 async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401&&T&&!p.startsWith('/api/auth/')){T='';U=null;DC=null;localStorage.removeItem('token');setTimeout(()=>render(),0)}const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
 
 /* ===== Admin access permission card (Allow / Deny / Revoke) =====
-   NM admin private data tabhi dekhe jab client yahan Allow kare.
-   Reason admin bhejta hai, client ko wahi dikhta hai. Allow = 1 ghanta
-   (client 24 ghante bhi chun sakta hai), Deny = band, active grant
-   kabhi bhi Revoke. Success sirf server confirm kare tab dikhega —
-   fake success kabhi nahi.
-   TODO backend (abhi endpoint NAHI hai, isliye card TODO state dikhata hai):
-   CounterVault worker me GET /api/access-requests + decision/revoke banao: retailer login verify karke nm-admin internal endpoint POST /api/internal/access-requests/:id/decision|revoke ko ADMIN_INTERNAL_TOKEN ke saath {app_id:'countervault', client_id:user_id, decision, minutes} bhejo; pending list internal pending endpoint se; active grants list ke liye nm-admin me grants endpoint bhi chahiye (abhi sirf pending hai).
-   Expected API:
-     GET  /api/access-requests                 -> {requests:[{id,reason,requested_at}],
-                                     grants:[{id,reason,grant_expires_at}]}
-     POST /api/access-requests/:id/decision    {decision:'allow',minutes:60} | {decision:'deny'}
-     POST /api/access-requests/:id/revoke      {}
-   Decision/revoke par server {ok:true,...} bheje tabhi UI badlega. */
+   NM admin asks here before viewing private shop data. The reason
+   the admin sends is shown to the client. Allow = 1 hour (the client
+   can choose 24 hours), Deny = closed, an active grant can be revoked
+   any time. Success shows only after the server confirms.
+   Backend (2026-12-30): NM Admin stores a request through the internal
+   POST /api/admin/access-request-notify route; it appears here as a
+   pending card. Allow/Deny/Revoke below save the client's decision in
+   CounterVault (munshi_access_requests) and NM Admin can read it through
+   its internal access-requests list. There is no callback to NM Admin
+   yet, so the decision is stored, not pushed.
+   The UI changes only after the server confirms with {ok:true,...}. */
 var _accessState='loading',_accessData=null,_accessMsg='',_accessAt=0,_accessBusy=false;
 function accessTime(x){if(!x)return '';var d=new Date(isNaN(Number(x))?x:Number(x));
   return isNaN(d)?String(x):d.toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});}
