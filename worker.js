@@ -16,7 +16,7 @@ const now=()=>new Date().toISOString();
 // Business date = India date (IST, no DST). UTC date bill ko subah 5:30 se
 // pehle kal ki date de deta tha.
 const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
-const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Strict-Transport-Security':'max-age=31536000; includeSubDomains','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()'}});
+const J=(o,s=200,extra)=>new Response(JSON.stringify(o),{status:s,headers:{...(extra||{}),'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Strict-Transport-Security':'max-age=31536000; includeSubDomains','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()'}});
 const num=v=>{const n=parseFloat(v);return isFinite(n)?n:0};
 function gst(taxable,rate,inter){const tax=+(taxable*rate/100).toFixed(2);return inter?{cgst:0,sgst:0,igst:tax,total:+(taxable+tax).toFixed(2)}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0,total:+(taxable+tax).toFixed(2)}}
 function gstFromTotal(total,rate,inter){total=+Number(total||0).toFixed(2);const taxable=rate>0?+(total/(1+rate/100)).toFixed(2):total;const tax=+(total-taxable).toFixed(2);return{taxable,...(inter?{cgst:0,sgst:0,igst:tax}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0}),total}}
@@ -141,6 +141,7 @@ const SCHEMA=[
 "CREATE TABLE IF NOT EXISTS munshi_inventory_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,model TEXT NOT NULL,type TEXT NOT NULL,qty_delta REAL NOT NULL,unit_cost REAL NOT NULL DEFAULT 0,value_delta REAL NOT NULL DEFAULT 0,given_unit_cost REAL,amount REAL NOT NULL DEFAULT 0,ref_type TEXT NOT NULL DEFAULT 'manual',ref_id INTEGER,date TEXT NOT NULL,note TEXT DEFAULT '',cost_known INTEGER NOT NULL DEFAULT 1,balance_qty REAL NOT NULL DEFAULT 0,balance_value REAL NOT NULL DEFAULT 0,seq INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
 "CREATE INDEX IF NOT EXISTS idx_munshi_ledger_user ON munshi_inventory_ledger(user_id,seq)",
 "CREATE TABLE IF NOT EXISTS munshi_google_exchange(code_hash TEXT PRIMARY KEY,kind TEXT NOT NULL,user_id INTEGER,claims_json TEXT DEFAULT '',expires_at TEXT NOT NULL,used_at TEXT DEFAULT '',created_at TEXT NOT NULL)",
+"CREATE TABLE IF NOT EXISTS munshi_rate_limits(key TEXT PRIMARY KEY,window_start INTEGER NOT NULL DEFAULT 0,count INTEGER NOT NULL DEFAULT 0,locked_until INTEGER NOT NULL DEFAULT 0)",
 "CREATE TABLE IF NOT EXISTS munshi_access_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,request_id TEXT NOT NULL,reason TEXT DEFAULT '',scope TEXT DEFAULT '',requested_by TEXT DEFAULT '',status TEXT DEFAULT 'pending',grant_expires_at TEXT DEFAULT '',created_at TEXT NOT NULL,decided_at TEXT DEFAULT '',UNIQUE(user_id,request_id))"];
 const schemaReadyByDb=new WeakMap();
 // Live bug (2026-12-25): register inserted the user row then 500'd, retry
@@ -199,7 +200,18 @@ async function seedAdmin(env){try{
   await log(env.DB,u.id,'admin_password_rotated','')}
  }catch(e){adminSeededDbs.delete(env.DB);console.error('seedAdmin',e&&e.message)}}
 const bodyJson=async req=>{try{const t=await req.text();if(t.length>2600000)throw Object.assign(new Error('Request is too large'),{status:413});const v=JSON.parse(t||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch(e){if(e&&e.status)throw e;return{}}}
-async function auth(req,env){const t=(req.headers.get('Authorization')||'').replace('Bearer ','');if(!t)return null;return await env.DB.prepare('SELECT u.* FROM munshi_sessions s JOIN munshi_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(t),now()).first()}
+// F02 stage 1 (2026-12-30): session token ab HttpOnly cookie me bhi jata hai
+// (__Host-cv_session). Client abhi bhi Bearer/localStorage use karta hai
+// (koi break nahi); cookie-only auth sirf X-CV-Client custom header ke saath
+// mana jata hai taaki cross-site form CSRF na kar sake (custom header =
+// CORS preflight, aur API koi CORS header nahi deta). Stage 2: client
+// localStorage chhode, stage 3: Bearer band. Tab tak XSS risk bacha hai.
+const sessionCookie=t=>'__Host-cv_session='+t+'; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict';
+const clearSessionCookie='__Host-cv_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict';
+const cookieToken=req=>((req.headers.get('cookie')||'').match(/(?:^|;\s*)__Host-cv_session=([^;]+)/)||[])[1]||'';
+async function auth(req,env){let t=(req.headers.get('Authorization')||'').replace('Bearer ','');
+ if(!t&&req.headers.get('x-cv-client'))t=cookieToken(req);
+ if(!t)return null;return await env.DB.prepare('SELECT u.* FROM munshi_sessions s JOIN munshi_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(t),now()).first()}
 async function session(env,uid){const t=randToken();await env.DB.prepare('INSERT INTO munshi_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').bind(await sha(t),uid,new Date(Date.now()+30*864e5).toISOString(),now()).run();return t}
 const normEmail=e=>String(e||'').trim().toLowerCase();
 // CounterVault plans (approved 2026-12-29, same rate card as IronVault).
@@ -315,15 +327,43 @@ const safePhoto=v=>{const x=String(v||'');return /^data:image\/(jpeg|png|webp|gi
 const str=(v,max=120)=>String(v===undefined||v===null?'':v).trim().slice(0,max);
 const validDate=v=>{const d=str(v,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return null;const t=new Date(d+'T00:00:00Z');return !isNaN(t)&&t.toISOString().slice(0,10)===d?d:null};
 const gstinOk=v=>!v||/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v);
-// Halka per-isolate rate limit (register/support/scan/order spam ke liye).
+// F03 (2026-12-30): rate limit ab D1 munshi_rate_limits me persistent hai
+// (NM Admin pattern): isolate badalne/parallel request se counter reset
+// nahi hota, atomic upsert hai. Key HMAC-hash hokar store hoti hai
+// (email/IP plain nahi). D1 fail ho to purana per-isolate memory limit
+// fallback hai — request kabhi rate-limit ki wajah se 500 nahi hogi.
 const rateHits=new Map();
-const rateLimited=(k,max,windowMs)=>{const t=Date.now();let e=rateHits.get(k);if(!e||t-e.at>=windowMs){e={n:0,at:t};rateHits.set(k,e)}e.n++;if(rateHits.size>5000)rateHits.clear();return e.n>max};
-// Login/PIN guess rate-limit (in-memory per isolate, aiUseCv jaisa pattern):
-// 10 galat try / 15 minute ke baad 429. Sahi login par counter saaf.
+const rateLimitedMem=(k,max,windowMs)=>{const t=Date.now();let e=rateHits.get(k);if(!e||t-e.at>=windowMs){e={n:0,at:t};rateHits.set(k,e)}e.n++;if(rateHits.size>5000)rateHits.clear();return e.n>max};
+const rateKeyHash=(env,k)=>hmacHex((env&&env.RATE_LIMIT_SECRET)||'countervault-rate-limit-v1','rate|'+k);
+async function rateHitD1(db,env,k,windowMs){
+ try{const t=Date.now();const row=await db.prepare(
+  'INSERT INTO munshi_rate_limits(key,window_start,count,locked_until) VALUES(?1,?2,1,0) '+
+  'ON CONFLICT(key) DO UPDATE SET count=CASE WHEN ?2-window_start>=?3 THEN 1 ELSE count+1 END, '+
+  'window_start=CASE WHEN ?2-window_start>=?3 THEN ?2 ELSE window_start END RETURNING count,window_start,locked_until')
+  .bind(await rateKeyHash(env,k),t,windowMs).first();
+  return row&&Number.isFinite(row.count)?row:null}catch(e){return null}}
+async function rateLimitedD1(db,env,k,max,windowMs){
+ const row=await rateHitD1(db,env,k,windowMs);
+ if(row)return row.count>max;
+ return rateLimitedMem(k,max,windowMs)}
+async function rateRefundD1(db,env,k){
+ try{await db.prepare('UPDATE munshi_rate_limits SET count=MAX(count-1,0) WHERE key=?').bind(await rateKeyHash(env,k)).run()}catch(e){}}
+// Login/PIN guess limit: 10 galat try / 15 minute = lock. D1 locked_until
+// asal hadd hai, memory pehli line. Sahi login par dono saaf.
 const guessFails=new Map();
-const guessBlocked=k=>{const e=guessFails.get(k);return !!(e&&e.n>=10&&Date.now()-e.at<15*60e3)};
-const guessFail=k=>{const e=guessFails.get(k);if(!e||Date.now()-e.at>=15*60e3)guessFails.set(k,{n:1,at:Date.now()});else e.n++};
-const guessOk=k=>guessFails.delete(k);
+const guessBlockedMem=k=>{const e=guessFails.get(k);return !!(e&&e.n>=10&&Date.now()-e.at<15*60e3)};
+async function guessBlocked(db,env,k){
+ if(guessBlockedMem(k))return true;
+ try{const row=await db.prepare('SELECT locked_until FROM munshi_rate_limits WHERE key=?').bind(await rateKeyHash(env,k)).first();
+  return !!(row&&row.locked_until>Date.now())}catch(e){return false}}
+async function guessFail(db,env,k){
+ const e=guessFails.get(k);if(!e||Date.now()-e.at>=15*60e3)guessFails.set(k,{n:1,at:Date.now()});else e.n++;
+ const row=await rateHitD1(db,env,k,15*60e3);
+ if(row&&row.count>=10){try{await db.prepare('UPDATE munshi_rate_limits SET locked_until=? WHERE key=?')
+  .bind(Date.now()+15*60e3,await rateKeyHash(env,k)).run()}catch(err){}}}
+async function guessOk(db,env,k){
+ guessFails.delete(k);
+ try{await db.prepare('DELETE FROM munshi_rate_limits WHERE key=?').bind(await rateKeyHash(env,k)).run()}catch(e){}}
 
 // Onboarding details saaf + validate (Google naya account aur adhoora
 // purana account dono yahi use karte hain). Firm name + consent zaruri;
@@ -478,23 +518,26 @@ async function api(req,env,url){
  await ensureSchema(db);await seedAdmin(env);
  if(isInternalAdminPath(p,req))return internalAdminApi(req,env,url);
  if(p==='/api/auth/register'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);
-  const ip=req.headers.get('cf-connecting-ip');if(ip&&rateLimited('register:'+ip,20,3600e3))return J({error:'Too many accounts from this connection. Try again later.'},429);
+  const ip=req.headers.get('cf-connecting-ip');if(ip&&await rateLimitedD1(db,env,'register:'+ip,20,3600e3))return J({error:'Too many accounts from this connection. Try again later.'},429);
   if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);
   if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);
-  if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);
+  // F04 (2026-12-30): naya password kam se kam 12, zyada se zyada 128
+  // (>=64 allowed). Purane account ka login isse band nahi hota —
+  // login par minimum check hai hi nahi.
+  if(b.password.length<12)return J({error:'Password must be at least 12 characters. Use a long password or a few words together.'},400);
   if(b.password.length>128)return J({error:'Password is too long (maximum 128 characters)'},400);
   if(!b.consent||!b.age_confirmed)return J({error:'Please confirm you are 18 or older and accept the Terms & Privacy Policy.'},400);
   if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);
   let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now(),now()).run()}
   catch(e){return J({error:'Account already exists. Please login.'},409)}
-  const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
- if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);const loginKey='login:'+(req.headers.get('cf-connecting-ip')||'unknown')+':'+b.email;if(guessBlocked(loginKey))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail(loginKey);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk(loginKey);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
+  const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);const tok=await session(env,u.id);return J({token:tok,user:pub(u)},200,{'Set-Cookie':sessionCookie(tok)})}
+ if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);const loginKey='login:'+(req.headers.get('cf-connecting-ip')||'unknown')+':'+b.email;if(await guessBlocked(db,env,loginKey))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){await guessFail(db,env,loginKey);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}await guessOk(db,env,loginKey);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');const tok=await session(env,u.id);return J({token:tok,user:pub(u)},200,{'Set-Cookie':sessionCookie(tok)})}
  // Google login: client_id public hai (secret nahi). GOOGLE_CLIENT_ID
  // var set na ho to button honest-disabled + yahan saaf 503. NM admin
  // Google se kabhi andar nahi aayega.
- if(p==='/api/auth/logout'&&req.method==='POST'){const t=(req.headers.get('Authorization')||'').replace('Bearer ','');
+ if(p==='/api/auth/logout'&&req.method==='POST'){const t=(req.headers.get('Authorization')||'').replace('Bearer ','')||cookieToken(req);
   if(t)await db.prepare('DELETE FROM munshi_sessions WHERE token_hash=?').bind(await sha(t)).run();
-  return J({ok:true})}
+  return J({ok:true},200,{'Set-Cookie':clearSessionCookie})}
  if(p==='/api/auth/google/config'&&req.method==='GET'){const cid=googleClientId(env);
   return J({ok:true,provider:'google',enabled:Boolean(cid),client_id:cid||null,
    login_uri:url.origin+'/api/auth/google/redirect'})}
@@ -535,7 +578,7 @@ async function api(req,env,url){
   if(!u||u.role==='nm_admin'||isFrozen(u))return J({error:'Google login failed. Please try again.'},403);
   const used=await db.prepare("UPDATE munshi_google_exchange SET used_at=? WHERE code_hash=? AND used_at=''").bind(now(),row.code_hash).run();
   if(!used.meta||!used.meta.changes)return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401);
-  return J({token:await session(env,u.id),user:pub(u),provider:'google',is_new:false})}
+  const tok=await session(env,u.id);return J({token:tok,user:pub(u),provider:'google',is_new:false},200,{'Set-Cookie':sessionCookie(tok)})}
  if(p==='/api/auth/google'&&req.method==='POST'){
   const cid=googleClientId(env);
   if(!cid)return J({error:'Google login is not connected yet. Please use email and password.'},503);
@@ -554,7 +597,7 @@ async function api(req,env,url){
   const out=await googleLoginWithClaims(env,db,claims,b);
   if(exchangeRow&&out.s<400)
    await db.prepare("UPDATE munshi_google_exchange SET used_at=? WHERE code_hash=?").bind(now(),exchangeRow.code_hash).run();
-  return J(out.d,out.s)}
+  return J(out.d,out.s,out.d&&out.d.token?{'Set-Cookie':sessionCookie(out.d.token)}:undefined)}
  // ============ RAZORPAY WEBHOOK (signature-verified only) ============
  // Raw-body HMAC with RAZORPAY_WEBHOOK_SECRET. Idempotent: duplicate
  // delivery -> 200 duplicate:true, kuch nahi badalta. Amount/currency
@@ -611,7 +654,7 @@ async function api(req,env,url){
 
  if(p==='/api/plans'&&req.method==='GET')return J({plans:PLANS,current:planOf(u),plan_expires_at:u.plan_expires_at||'',razorpay_enabled:rzpEnabled(env),manual_upi:true,note:(rzpEnabled(env)?'Pay online securely (Razorpay) and your plan starts after our server verifies the payment. Or pay by UPI UTR and NM Enterprises approves, usually within 24 hours.':'Online payment is not connected yet. Pay by UPI and NM Enterprises approves your plan, usually within 24 hours.')+' Free keeps working until then. Automatic WhatsApp is set up by the NM team and is not live yet.'});
  if(p==='/api/plan/request'&&req.method==='POST'){const b=await bodyJson(req);const plan=String(b.plan||'');if(!PLANS[plan]||plan==='free')return J({error:'Choose Basic, Pro or Premium'},400);const cycle=b.cycle==='yearly'?'yearly':'monthly';const utr=str(b.utr,80).toUpperCase();if(utr.length<6)return J({error:'Enter the UPI UTR/reference number of your payment first'},400);
-  if(rateLimited('planreq:'+u.id,10,3600e3))return J({error:'Too many plan requests. Wait a little and try again.'},429);
+  if(await rateLimitedD1(db,env,'planreq:'+u.id,10,3600e3))return J({error:'Too many plan requests. Wait a little and try again.'},429);
   if(await db.prepare("SELECT id FROM munshi_plan_requests WHERE upper(utr)=? AND status IN ('pending','approved')").bind(utr).first())return J({error:'This UTR is already used for a plan request. One payment activates one plan only.'},409);
   let r;try{r=await db.prepare("INSERT INTO munshi_plan_requests(user_id,plan,cycle,utr,method,amount,created_at) VALUES(?,?,?,?,'upi_utr',?,?)").bind(u.id,plan,cycle,utr,PLANS[plan][cycle],now()).run()}
   catch(e){return J({error:'This UTR is already used for a plan request. One payment activates one plan only.'},409)}
@@ -623,7 +666,7 @@ async function api(req,env,url){
  if(p==='/api/razorpay/order'&&req.method==='POST'){
   if(!rzpEnabled(env))return rzpOff();
   if(u.role==='nm_admin')return J({error:'NM admin account par plan payment nahi lagta. Retailer account se login karo.'},403);
-  if(rateLimited('rzporder:'+u.id,10,3600e3))return J({error:'Too many payment attempts. Wait a little and try again, or pay by UPI UTR below.',manual_upi:true},429);
+  if(await rateLimitedD1(db,env,'rzporder:'+u.id,10,3600e3))return J({error:'Too many payment attempts. Wait a little and try again, or pay by UPI UTR below.',manual_upi:true},429);
   const b=await bodyJson(req);const plan=String(b.plan||'');const cycle=b.cycle==='yearly'?'yearly':'monthly';
   if(!PLANS[plan]||plan==='free')return J({error:'Choose Basic, Pro or Premium'},400);
   const amountRupees=PLANS[plan][cycle],amount=amountRupees*100; // paise
@@ -659,9 +702,14 @@ async function api(req,env,url){
   // validates it against real data, client Confirm/Undo flow executes.
   // No binding / model fail -> fallback:true, client uses rule chatBrain.
   if(!env.AI||typeof env.AI.run!=='function')return J({ok:false,fallback:true,error:'Real AI is not connected yet'});
-  const dayKey=u.id+':'+today();const used=aiUseCv.get(dayKey)||0;
-  if(used>=40)return J({ok:false,fallback:true,error:'Daily AI limit reached'});
-  aiUseCv.set(dayKey,used+1); // pehle count: parallel request race band
+  // F03: daily AI cap D1 me (key me date hai, window 48h taaki din ke
+  // beech reset na ho); model call se pehle count = parallel race band.
+  const dayKey='ai:'+u.id+':'+today();
+  const aiRow=await rateHitD1(db,env,dayKey,48*3600e3);
+  if(aiRow){if(aiRow.count>40)return J({ok:false,fallback:true,error:'Daily AI limit reached'})}
+  else{const used=aiUseCv.get(dayKey)||0; // D1 fail: memory fallback
+   if(used>=40)return J({ok:false,fallback:true,error:'Daily AI limit reached'});
+   aiUseCv.set(dayKey,used+1)}
   const month=today().slice(0,7);
   const [sal,pur,exp]=await Promise.all([db.prepare('SELECT customer,model,qty,total,received,taxable,date FROM munshi_sales WHERE user_id=?').bind(u.id).all(),db.prepare('SELECT manufacturer,model,qty,total,paid,date FROM munshi_purchases WHERE user_id=?').bind(u.id).all(),db.prepare('SELECT category,amount,date FROM munshi_expenses WHERE user_id=?').bind(u.id).all()]).then(a=>a.map(x=>x.results));
   await ensureLedger(db,u.id,pur.length,sal.length);
@@ -691,9 +739,9 @@ async function api(req,env,url){
      actSummary='Bill is ready: '+action.customer+' · '+a.model+' ×'+action.qty+' · Total ₹'+action.total.toLocaleString('en-IN')+'. Tap Confirm to save the bill.'}
    await log(db,u.id,'naiyer_ai_chat',action?action.kind:'question');
    return J({ok:true,ai:true,reply:String(parsed.reply||'').slice(0,2000),action,confirm,summary:actSummary});
-  }catch(e){aiUseCv.set(dayKey,Math.max(0,(aiUseCv.get(dayKey)||1)-1));return J({ok:false,fallback:true,error:'AI busy right now'})}}
+  }catch(e){if(aiRow)await rateRefundD1(db,env,dayKey);else aiUseCv.set(dayKey,Math.max(0,(aiUseCv.get(dayKey)||1)-1));return J({ok:false,fallback:true,error:'AI busy right now'})}}
  if(p==='/api/whatsapp-reminder'&&req.method==='POST'){if(!hasFeature(u,'whatsapp_reminder'))return lockResp('whatsapp_reminder');const b=await bodyJson(req);const n=String(b.phone||'').replace(/\D/g,'').slice(0,15);const full=n.length===10?'91'+n:n;const msg=String(b.message||'').slice(0,1000);return J({ok:true,link:full.length>=11?'https://wa.me/'+full+'?text='+encodeURIComponent(msg):'https://api.whatsapp.com/send?text='+encodeURIComponent(msg)})}
- if(p==='/api/scan-bill'&&req.method==='POST'){if(rateLimited('scan:'+u.id,30,86400e3))return J({ai:false,error:'Daily bill-scan limit reached. Please fill the details yourself today.'},429);const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/);if(!m)return J({error:'Choose a photo first (JPG/PNG photo only)'},400);if(img.length>2000000)return J({error:'Photo is too large. Take a smaller/clearer photo and try again.'},413);
+ if(p==='/api/scan-bill'&&req.method==='POST'){if(await rateLimitedD1(db,env,'scan:'+u.id,30,86400e3))return J({ai:false,error:'Daily bill-scan limit reached. Please fill the details yourself today.'},429);const b=await bodyJson(req);const img=String(b.image||'');const m=img.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/);if(!m)return J({error:'Choose a photo first (JPG/PNG photo only)'},400);if(img.length>2000000)return J({error:'Photo is too large. Take a smaller/clearer photo and try again.'},413);
   if(!env.AI_API_KEY)return J({ai:false,error:'AI scan is not connected yet. The photo will be saved; please check and fill the details yourself.'},200);
   const prompt='Extract this Indian GST bill as JSON only, no markdown: {"party_name":"","model":"","qty":0,"taxable":0,"gst_rate":0,"total":0,"paid":0,"hsn":"","bill_no":"","party_gstin":"","date":"YYYY-MM-DD"}. Unknown = empty/0. taxable = value before GST.';
   try{let txt='';
@@ -723,11 +771,11 @@ async function api(req,env,url){
    .bind(str(b.firm_name,120),gstin,str(b.address,300),phone,str(b.ca_name,120),caWa,u.id).run();return J({ok:true})}
  if(p==='/api/pin'&&req.method==='POST'){const b=await bodyJson(req);
   if(b.pin&&!/^\d{4,6}$/.test(String(b.pin)))return J({error:'PIN must be 4-6 digits'},400);
-  if(u.pin_hash){if(guessBlocked('pin:'+u.id))return J({error:'Too many wrong PIN tries. Wait 15 minutes.'},429);
-   if(!await checkPw(String(b.current_pin||''),u.pin_hash)){guessFail('pin:'+u.id);return J({error:'Enter your current PIN first to change or remove it.'},403)}guessOk('pin:'+u.id)}
+  if(u.pin_hash){if(await guessBlocked(db,env,'pin:'+u.id))return J({error:'Too many wrong PIN tries. Wait 15 minutes.'},429);
+   if(!await checkPw(String(b.current_pin||''),u.pin_hash)){await guessFail(db,env,'pin:'+u.id);return J({error:'Enter your current PIN first to change or remove it.'},403)}await guessOk(db,env,'pin:'+u.id)}
   await db.prepare('UPDATE munshi_users SET pin_hash=? WHERE id=?').bind(b.pin?await hashPw(String(b.pin)):'',u.id).run();
   await log(db,u.id,b.pin?'pin_set':'pin_removed','');return J({ok:true})}
- if(p==='/api/pin/verify'&&req.method==='POST'){const b=await bodyJson(req);if(!u.pin_hash)return J({ok:true});if(guessBlocked('pin:'+u.id))return J({ok:false,error:'Too many wrong PIN tries. Wait 15 minutes.'},429);const pinOk=await checkPw(b.pin||'',u.pin_hash);if(pinOk)guessOk('pin:'+u.id);else guessFail('pin:'+u.id);return J({ok:pinOk})}
+ if(p==='/api/pin/verify'&&req.method==='POST'){const b=await bodyJson(req);if(!u.pin_hash)return J({ok:true});if(await guessBlocked(db,env,'pin:'+u.id))return J({ok:false,error:'Too many wrong PIN tries. Wait 15 minutes.'},429);const pinOk=await checkPw(b.pin||'',u.pin_hash);if(pinOk)await guessOk(db,env,'pin:'+u.id);else await guessFail(db,env,'pin:'+u.id);return J({ok:pinOk})}
  if(p==='/api/manufacturers'){if(req.method==='POST'){const b=await bodyJson(req);if(!str(b.name,120))return J({error:'Name required'},400);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,phone,gstin,created_at) VALUES(?,?,?,?,?)').bind(u.id,str(b.name,120),str(b.phone,20),str(b.gstin,15).toUpperCase(),now()).run()}return J({manufacturers:(await db.prepare('SELECT * FROM munshi_manufacturers WHERE user_id=? ORDER BY name').bind(u.id).all()).results})}
  if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);
   const manufacturer=str(b.manufacturer,120),model=str(b.model,120),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
@@ -791,7 +839,7 @@ async function api(req,env,url){
    await db.prepare('UPDATE munshi_sales SET customer=?,phone=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,received=?,payment_method=?,hsn=?,bill_no=?,party_gstin=?,date=? WHERE id=? AND user_id=?').bind(customer,str(b.phone,20),model,qty,gt?gt.taxable:num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,num(b.received),str(b.payment_method,30)||'Cash',str(b.hsn,20),str(b.bill_no,60),partyGstin,date,id,u.id).run()}
   else{const category=str(b.category,60),date=b.date?validDate(b.date):row.date;if(!category)return J({error:'Choose the expense type first'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);if(badMoney(b.amount))return J({error:'Amount cannot be negative or too large'},400);await db.prepare('UPDATE munshi_expenses SET category=?,amount=?,payment_method=?,note=?,date=? WHERE id=? AND user_id=?').bind(category,num(b.amount),str(b.payment_method,30)||'Cash',str(b.note,300),date,id,u.id).run()}
   if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await log(db,u.id,'edit_'+kind.slice(0,-1),String(id));return J({ok:true})}
- if(p==='/api/support'){if(req.method==='POST'){if(rateLimited('support:'+u.id,20,3600e3))return J({error:'Too many messages. Wait a little and try again.'},429);const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Write the message first'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
+ if(p==='/api/support'){if(req.method==='POST'){if(await rateLimitedD1(db,env,'support:'+u.id,20,3600e3))return J({error:'Too many messages. Wait a little and try again.'},429);const b=await bodyJson(req);if(!String(b.message||'').trim())return J({error:'Write the message first'},400);await db.prepare('INSERT INTO munshi_support(user_id,message,created_at) VALUES(?,?,?)').bind(u.id,String(b.message).slice(0,2000),now()).run();await log(db,u.id,'support','new ticket')}return J({support:(await db.prepare('SELECT * FROM munshi_support WHERE user_id=? ORDER BY id DESC LIMIT 50').bind(u.id).all()).results})}
  if(p==='/api/bill-photo'&&req.method==='GET'){const t=url.searchParams.get('type'),id=+url.searchParams.get('id');const tbl=t==='sale'?'munshi_sales':t==='expense'?'munshi_expenses':'munshi_purchases',col=t==='expense'?'slip_photo':'bill_photo';const r=await db.prepare(`SELECT ${col} AS photo FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();return r?J({photo:r.photo}):J({error:'Not found'},404)}
   if(p==='/api/inventory-ledger'){
    const counts=await Promise.all([db.prepare('SELECT COUNT(*) c FROM munshi_purchases WHERE user_id=?').bind(u.id).first(),db.prepare('SELECT COUNT(*) c FROM munshi_sales WHERE user_id=?').bind(u.id).first()]);
@@ -1169,7 +1217,7 @@ function applyBrand(){document.title=APP_NAME;['title','drawerName','splashName'
 function setLang(v){LANG=['en','hi','pa'].includes(v)?v:'en';localStorage.lang=LANG;render()}try{document.getElementById('lang').value=LANG}catch(e){}
 const istToday=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
 const _busy=new Set();async function once(key,fn){if(_busy.has(key))return;_busy.add(key);try{return await fn()}finally{_busy.delete(key)}}
-async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401&&T&&!p.startsWith('/api/auth/')){T='';U=null;DC=null;localStorage.removeItem('token');setTimeout(()=>render(),0)}const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
+async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json','X-CV-Client':'1',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401&&T&&!p.startsWith('/api/auth/')){T='';U=null;DC=null;localStorage.removeItem('token');setTimeout(()=>render(),0)}const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
 
 /* ===== Admin access permission card (Allow / Deny / Revoke) =====
    NM admin asks here before viewing private shop data. The reason
@@ -1551,7 +1599,7 @@ function liveCalc(){const tot=parseFloat(($('totalamt')||{}).value)||0,rec=parse
 function qtyBadge(v){return '<span class="qtybadge '+(v<=1?'red':v<=2?'amber':'ok')+'">'+v+(v<=2?' · low':'')+'</span>'}
 function filterStock(q){q=String(q||'').toLowerCase();document.querySelectorAll('.stockrow').forEach(r=>r.style.display=r.dataset.m.toLowerCase().includes(q)?'':'none')}
 async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app');
- if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder=Password><input id=firm placeholder="Firm name (new account)"><label class=muted style="display:block;margin:6px 0"><input type=checkbox id=regConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a> (for new account)</label><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
+ if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder="Password (new account: at least 12 characters)"><input id=firm placeholder="Firm name (new account)"><label class=muted style="display:block;margin:6px 0"><input type=checkbox id=regConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a> (for new account)</label><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
  try{if(!U)U=(await api('/api/me')).user}catch(e){logout();return}
  if(U&&U.needs_onboarding){app.innerHTML=onboardingHtml({email:U.email,firm_name:U.firm_name,phone:U.phone,address:U.address,gstin:U.gstin},'session');return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button onclick="unlock()">Unlock</button></div>';return}
@@ -1631,7 +1679,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
 }
 function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Enter your email first');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Enter a correct email');return null}if(!password){alert('Enter your password first');return null}return{email,password}}
 async function login(){return once('login',async()=>{const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
-async function register(){return once('register',async()=>{const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{if(!$('regConsent').checked){alert('Please confirm you are 18 or older and accept the Terms & Privacy Policy.');return}const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim(),consent:true,age_confirmed:true});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
+async function register(){return once('register',async()=>{const v=authVals();if(!v)return;if(v.password.length<12){alert('Keep the password at least 12 characters — a few words together works well');return}if(v.password.length>128){alert('Password is too long (maximum 128 characters)');return}try{if(!$('regConsent').checked){alert('Please confirm you are 18 or older and accept the Terms & Privacy Policy.');return}const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim(),consent:true,age_confirmed:true});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
 /* Google login (free): button Google se aata hai, password Google ke paas
    rehta hai. Server ID token verify karke hi session deta hai. Client ID
    set na ho to saaf "coming soon" — fake button nahi. */
@@ -1787,7 +1835,7 @@ const ADMIN=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta na
 button{background:#0e7c72;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}button.ghost{background:#e0f2fe;color:#075985}input{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:10px;margin:6px 0}.row{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #f1f5f9;flex-wrap:wrap}.badge{background:#fef3c7;color:#92400e;border-radius:99px;padding:2px 9px;font-size:12px;font-weight:700}.ok{background:#dcfce7;color:#166534}
 </style></head><body><header><b>Naiyer AI — NM Admin</b> <span class="muted">NM team only · Retailer clients</span></header><main id="app"></main><script>
 let T=localStorage.atoken||'',D=null;const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(p,m,b){const r=await fetch(p,{method:m||'GET',headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>null);if(!r.ok)throw new Error((d&&d.error)||'Server error '+r.status);return d}
+async function api(p,m,b){const r=await fetch(p,{method:m||'GET',headers:{'Content-Type':'application/json','X-CV-Client':'1',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined});const d=await r.json().catch(()=>null);if(!r.ok)throw new Error((d&&d.error)||'Server error '+r.status);return d}
 async function render(){const app=$('app');
  if(!T){app.innerHTML='<div class="card" style="max-width:420px;margin:40px auto"><h2>NM Team Login</h2><p class="muted">For the NM Enterprises team only. Client login will not work here.</p><input id="e" type="email" placeholder="Admin email" autocapitalize="none"><input id="p" type="password" placeholder="Password"><button onclick="login()" style="width:100%">Login</button></div>';return}
  try{D=await api('/api/admin/overview')}catch(e){app.innerHTML='<div class="card">'+esc(e.message)+' <button onclick="logout()">Logout</button></div>';return}
