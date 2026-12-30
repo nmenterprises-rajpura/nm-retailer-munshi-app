@@ -16,7 +16,7 @@ const now=()=>new Date().toISOString();
 // Business date = India date (IST, no DST). UTC date bill ko subah 5:30 se
 // pehle kal ki date de deta tha.
 const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
-const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups'}});
+const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Strict-Transport-Security':'max-age=31536000; includeSubDomains','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()'}});
 const num=v=>{const n=parseFloat(v);return isFinite(n)?n:0};
 function gst(taxable,rate,inter){const tax=+(taxable*rate/100).toFixed(2);return inter?{cgst:0,sgst:0,igst:tax,total:+(taxable+tax).toFixed(2)}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0,total:+(taxable+tax).toFixed(2)}}
 function gstFromTotal(total,rate,inter){total=+Number(total||0).toFixed(2);const taxable=rate>0?+(total/(1+rate/100)).toFixed(2):total;const tax=+(total-taxable).toFixed(2);return{taxable,...(inter?{cgst:0,sgst:0,igst:tax}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0}),total}}
@@ -59,6 +59,69 @@ async function verifyGoogleCredential(credential,clientId){
  if(!okSig)throw new Error('bad signature');
  return claims}
 
+// 2026-12-30 Google 400 "malformed" fix: dashboard var paste karte waqt
+// client ID ke aas-paas space/quote aa jaye to GIS popup ka request hi
+// malformed ban jata hai (accounts.google.com 400). Isliye client ID
+// hamesha trim + quote-strip + format-check karke hi use hota hai;
+// galat format ho to button honest-disabled (503), malformed popup nahi.
+function googleClientId(env){
+ const id=String((env&&env.GOOGLE_CLIENT_ID)||'').trim().replace(/^['"]+|['"]+$/g,'').trim();
+ return /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(id)?id:''}
+// Verified Google claims -> account/session. Popup callback aur redirect
+// (in-app webview) dono yahi rasta use karte hain, taaki onboarding,
+// admin-Gmail block, freeze aur link rules dono me ek jaise rahen.
+async function googleLoginWithClaims(env,db,claims,b){
+ b=b||{};
+ const email=normEmail(claims.email);
+ let u=await db.prepare('SELECT * FROM munshi_users WHERE google_sub=?').bind(claims.sub).first()
+  ||await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(email).first();
+ if(u&&u.role==='nm_admin')return{s:403,d:{ok:false,code:'google_admin_account',error:'This Gmail is the NM admin account, so it cannot open a shop. Tap Continue with Google and choose a different Gmail for your shop, or login with email below.'}};
+ if(isFrozen(u))return{s:403,d:{ok:false,code:'account_frozen',error:'Your account is frozen by NM Enterprises. Please contact support.'}};
+ if(u&&u.google_sub&&u.google_sub!==claims.sub)return{s:409,d:{error:'This email is linked to a different Google account.'}};
+ const det=onboardingDetails(b);
+ const needsSetup=!u||(u.onboarding_done===0||u.onboarding_done==='0');
+ if(needsSetup&&(!det.firm_name||!b.consent||det.error))
+  return{s:400,d:{ok:false,code:'google_setup_required',
+   error:det.error||'Almost done — add your firm details to finish creating your account.',
+   profile:{email,name:String(claims.name||'').slice(0,120),
+    firm_name:(u&&u.firm_name)||det.firm_name||'',phone:(u&&u.phone)||det.phone||'',
+    address:(u&&u.address)||det.address||'',gstin:(u&&u.gstin)||det.gstin||''}}};
+ let isNew=false;
+ if(!u){
+  let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,phone,address,gstin,google_sub,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)')
+   .bind(email,'google:'+randToken(),'retailer',det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),now()).run()}
+  catch(e){return{s:409,d:{error:'Google login failed. Please try again.'}}}
+  u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();
+  isNew=true;await log(db,u.id,'google_register',email);
+ }else if(needsSetup){
+  await db.prepare('UPDATE munshi_users SET firm_name=?,phone=?,address=?,gstin=?,google_sub=?,consent_at=?,onboarding_done=1,password_hash=? WHERE id=?')
+   .bind(det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),'google:'+randToken(),u.id).run();
+  await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
+  u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(u.id).first();
+  await log(db,u.id,'google_onboarding_done',email);
+ }else if(!u.google_sub){
+  await db.prepare('UPDATE munshi_users SET google_sub=?,password_hash=? WHERE id=?').bind(claims.sub,'google:'+randToken(),u.id).run();
+  await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
+  u.google_sub=claims.sub;await log(db,u.id,'google_linked',email);
+ }else await log(db,u.id,'google_login','');
+ return{s:isNew?201:200,d:{token:await session(env,u.id),user:pub(u),provider:'google',is_new:isNew}}}
+// Redirect UX (in-app webview) ke liye one-time exchange code: Google ka
+// credential URL me kabhi nahi jata. Code hash hokar 10 minute ke liye
+// save hota hai; session kind ek baar redeem hota hai, setup kind
+// onboarding poora hone tak (expiry ke andar) rehta hai.
+async function googleExchangeCreate(db,kind,userId,claims){
+ const code=randToken(24);
+ await db.prepare('DELETE FROM munshi_google_exchange WHERE expires_at<?').bind(now()).run();
+ await db.prepare('INSERT INTO munshi_google_exchange(code_hash,kind,user_id,claims_json,expires_at,created_at) VALUES(?,?,?,?,?,?)')
+  .bind(await sha(code),kind,userId||null,claims?JSON.stringify({sub:claims.sub,email:claims.email,name:String(claims.name||'').slice(0,120)}):'',
+   new Date(Date.now()+10*60e3).toISOString(),now()).run();
+ return code}
+async function googleExchangeRead(db,code){
+ if(!code||String(code).length>128)return null;
+ const row=await db.prepare('SELECT * FROM munshi_google_exchange WHERE code_hash=?').bind(await sha(String(code))).first();
+ if(!row||row.used_at||row.expires_at<=now())return null;
+ return row}
+
 const SCHEMA=[
 "CREATE TABLE IF NOT EXISTS munshi_users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('nm_admin','retailer')),firm_name TEXT DEFAULT '',gstin TEXT DEFAULT '',address TEXT DEFAULT '',phone TEXT DEFAULT '',ca_name TEXT DEFAULT '',ca_whatsapp TEXT DEFAULT '',pin_hash TEXT DEFAULT '',plan TEXT DEFAULT 'free',plan_expires_at TEXT DEFAULT '',plan_cycle TEXT DEFAULT '',google_sub TEXT DEFAULT '',consent_at TEXT DEFAULT '',onboarding_done INTEGER NOT NULL DEFAULT 1,frozen INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS munshi_plan_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,plan TEXT NOT NULL,cycle TEXT DEFAULT 'monthly',utr TEXT DEFAULT '',status TEXT DEFAULT 'pending',created_at TEXT NOT NULL,decided_at TEXT DEFAULT '',method TEXT DEFAULT 'upi_utr',amount INTEGER DEFAULT 0,razorpay_order_id TEXT DEFAULT '',razorpay_payment_id TEXT DEFAULT '',paid_at TEXT DEFAULT '')",
@@ -77,6 +140,7 @@ const SCHEMA=[
 // value_delta is the change in inventory value at cost (ex-GST taxable cost).
 "CREATE TABLE IF NOT EXISTS munshi_inventory_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,model TEXT NOT NULL,type TEXT NOT NULL,qty_delta REAL NOT NULL,unit_cost REAL NOT NULL DEFAULT 0,value_delta REAL NOT NULL DEFAULT 0,given_unit_cost REAL,amount REAL NOT NULL DEFAULT 0,ref_type TEXT NOT NULL DEFAULT 'manual',ref_id INTEGER,date TEXT NOT NULL,note TEXT DEFAULT '',cost_known INTEGER NOT NULL DEFAULT 1,balance_qty REAL NOT NULL DEFAULT 0,balance_value REAL NOT NULL DEFAULT 0,seq INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)",
 "CREATE INDEX IF NOT EXISTS idx_munshi_ledger_user ON munshi_inventory_ledger(user_id,seq)",
+"CREATE TABLE IF NOT EXISTS munshi_google_exchange(code_hash TEXT PRIMARY KEY,kind TEXT NOT NULL,user_id INTEGER,claims_json TEXT DEFAULT '',expires_at TEXT NOT NULL,used_at TEXT DEFAULT '',created_at TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS munshi_access_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,request_id TEXT NOT NULL,reason TEXT DEFAULT '',scope TEXT DEFAULT '',requested_by TEXT DEFAULT '',status TEXT DEFAULT 'pending',grant_expires_at TEXT DEFAULT '',created_at TEXT NOT NULL,decided_at TEXT DEFAULT '',UNIQUE(user_id,request_id))"];
 const schemaReadyByDb=new WeakMap();
 // Live bug (2026-12-25): register inserted the user row then 500'd, retry
@@ -423,66 +487,73 @@ async function api(req,env,url){
   let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now()).run()}
   catch(e){return J({error:'Account already exists. Please login.'},409)}
   const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
- if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);if(guessBlocked('login:'+b.email))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail('login:'+b.email);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk('login:'+b.email);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
+ if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);const loginKey='login:'+(req.headers.get('cf-connecting-ip')||'unknown')+':'+b.email;if(guessBlocked(loginKey))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail(loginKey);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk(loginKey);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
  // Google login: client_id public hai (secret nahi). GOOGLE_CLIENT_ID
  // var set na ho to button honest-disabled + yahan saaf 503. NM admin
  // Google se kabhi andar nahi aayega.
  if(p==='/api/auth/logout'&&req.method==='POST'){const t=(req.headers.get('Authorization')||'').replace('Bearer ','');
   if(t)await db.prepare('DELETE FROM munshi_sessions WHERE token_hash=?').bind(await sha(t)).run();
   return J({ok:true})}
- if(p==='/api/auth/google/config'&&req.method==='GET')return J({ok:true,provider:'google',enabled:Boolean(env.GOOGLE_CLIENT_ID),client_id:env.GOOGLE_CLIENT_ID||null});
+ if(p==='/api/auth/google/config'&&req.method==='GET'){const cid=googleClientId(env);
+  return J({ok:true,provider:'google',enabled:Boolean(cid),client_id:cid||null,
+   login_uri:url.origin+'/api/auth/google/redirect'})}
+ // Redirect UX: in-app webview (Muse/Instagram jaise) me GIS popup ka
+ // handoff toot kar accounts.google.com par 400 "malformed" deta tha.
+ // Wahan poora page Google par jata hai aur credential yahan form POST
+ // se wapas aata hai (ux_mode:'redirect', login_uri upar config me).
+ // Google Cloud me ye login_uri Authorized redirect URIs me hona chahiye.
+ if(p==='/api/auth/google/redirect'&&req.method==='POST'){
+  const cid=googleClientId(env);
+  const back=(q)=>new Response(null,{status:302,headers:{Location:url.origin+'/?'+q,'Cache-Control':'no-store'}});
+  if(!cid)return back('google_error=not_connected');
+  let form;try{form=await req.formData()}catch(e){return back('google_error=failed')}
+  // GIS redirect CSRF: g_csrf_token cookie aur form field dono match.
+  const csrfField=String(form.get('g_csrf_token')||'');
+  const csrfCookie=((req.headers.get('cookie')||'').match(/(?:^|;\s*)g_csrf_token=([^;]+)/)||[])[1]||'';
+  if(!csrfField||csrfField!==decodeURIComponent(csrfCookie))return back('google_error=failed');
+  let claims;try{claims=await verifyGoogleCredential(form.get('credential'),cid)}
+  catch(e){return back('google_error=failed')}
+  const out=await googleLoginWithClaims(env,db,claims,{});
+  if(out.d&&out.d.code==='google_setup_required'){
+   const code=await googleExchangeCreate(db,'setup',null,claims);
+   return back('google_code='+encodeURIComponent(code))}
+  if(out.s>=400||!out.d||!out.d.user)return back('google_error='+(out.d&&out.d.code==='google_admin_account'?'admin_account':'failed'));
+  // Session token URL me nahi: one-time code redeem par naya session banta hai.
+  const code=await googleExchangeCreate(db,'session',out.d.user.id,null);
+  return back('google_code='+encodeURIComponent(code))}
+ if(p==='/api/auth/google/exchange'&&req.method==='POST'){
+  const b=await bodyJson(req);
+  const row=await googleExchangeRead(db,b.code);
+  if(!row)return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401);
+  if(row.kind==='setup'){
+   let claims={};try{claims=JSON.parse(row.claims_json||'{}')}catch(e){}
+   const out=await googleLoginWithClaims(env,db,claims,{});
+   if(out.d&&out.d.code==='google_setup_required')return J(out.d,400);
+   return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401)}
+  const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(row.user_id).first();
+  if(!u||u.role==='nm_admin'||isFrozen(u))return J({error:'Google login failed. Please try again.'},403);
+  const used=await db.prepare("UPDATE munshi_google_exchange SET used_at=? WHERE code_hash=? AND used_at=''").bind(now(),row.code_hash).run();
+  if(!used.meta||!used.meta.changes)return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401);
+  return J({token:await session(env,u.id),user:pub(u),provider:'google',is_new:false})}
  if(p==='/api/auth/google'&&req.method==='POST'){
-  if(!env.GOOGLE_CLIENT_ID)return J({error:'Google login is not connected yet. Please use email and password.'},503);
-  const b=await bodyJson(req);let claims;
-  try{claims=await verifyGoogleCredential(b.credential,env.GOOGLE_CLIENT_ID)}
-  catch(e){return J({error:'Google login failed. Please try again.'},401)}
-  const email=normEmail(claims.email);
-  let u=await db.prepare('SELECT * FROM munshi_users WHERE google_sub=?').bind(claims.sub).first()
-   ||await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(email).first();
-  if(u&&u.role==='nm_admin')return J({ok:false,code:'google_admin_account',error:'This Gmail is the NM admin account, so it cannot open a shop. Tap Continue with Google and choose a different Gmail for your shop, or login with email below.'},403);
-  if(isFrozen(u))return J({ok:false,code:'account_frozen',error:'Your account is frozen by NM Enterprises. Please contact support.'},403);
-  if(u&&u.google_sub&&u.google_sub!==claims.sub)return J({error:'This email is linked to a different Google account.'},409);
-  // Onboarding step (2026-12-29): naya Google account firm details +
-  // consent ke bina NAHI banta (pehle firm_name me bande ka naam pad jata
-  // tha, kuch manga hi nahi jata tha). Purana adhoora Google account
-  // (onboarding_done=0) bhi pehle yahi screen poora karega. Frontend
-  // credential memory me rakh kar details ke saath wahi dobara bhejta
-  // hai — Google phir tap nahi karna padta, session bhi pehle nahi milta.
-  const det=onboardingDetails(b);
-  const needsSetup=!u||(u.onboarding_done===0||u.onboarding_done==='0');
-  if(needsSetup&&(!det.firm_name||!b.consent||det.error))
-   return J({ok:false,code:'google_setup_required',
-    error:det.error||'Almost done — add your firm details to finish creating your account.',
-    profile:{email,name:String(claims.name||'').slice(0,120),
-     firm_name:(u&&u.firm_name)||det.firm_name||'',phone:(u&&u.phone)||det.phone||'',
-     address:(u&&u.address)||det.address||'',gstin:(u&&u.gstin)||det.gstin||''}},400);
-  let isNew=false;
-  if(!u){
-   // Unusable random password hash: Google-only account, password login
-   // kabhi match nahi karega (checkPw ko pbkdf2: format chahiye).
-   let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,phone,address,gstin,google_sub,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)')
-    .bind(email,'google:'+randToken(),'retailer',det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),now()).run()}
-   catch(e){return J({error:'Google login failed. Please try again.'},409)}
-   u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();
-   isNew=true;await log(db,u.id,'google_register',email);
-  }else if(needsSetup){
-   // Adhoora purana Google account: details ab save, phir session.
-   // Email-password account pehle kisi aur ne bana rakha ho sakta hai
-   // (email verify nahi hota): Google link par purana password band +
-   // purane session band, warna squatter password se andar rehta.
-   await db.prepare('UPDATE munshi_users SET firm_name=?,phone=?,address=?,gstin=?,google_sub=?,consent_at=?,onboarding_done=1,password_hash=? WHERE id=?')
-    .bind(det.firm_name,det.phone,det.address,det.gstin,claims.sub,now(),'google:'+randToken(),u.id).run();
-   await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
-   u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(u.id).first();
-   await log(db,u.id,'google_onboarding_done',email);
-  }else if(!u.google_sub){
-   // Pehli baar Google link existing password account se (Google ne email
-   // verify kiya hai): link karo aur purane saare session band karo.
-   await db.prepare('UPDATE munshi_users SET google_sub=?,password_hash=? WHERE id=?').bind(claims.sub,'google:'+randToken(),u.id).run();
-   await db.prepare('DELETE FROM munshi_sessions WHERE user_id=?').bind(u.id).run();
-   u.google_sub=claims.sub;await log(db,u.id,'google_linked',email);
-  }else await log(db,u.id,'google_login','');
-  return J({token:await session(env,u.id),user:pub(u),provider:'google',is_new:isNew},isNew?201:200)}
+  const cid=googleClientId(env);
+  if(!cid)return J({error:'Google login is not connected yet. Please use email and password.'},503);
+  const b=await bodyJson(req);let claims,exchangeRow=null;
+  if(b.google_code){
+   // Redirect onboarding: claims redirect time par verify ho chuke the.
+   exchangeRow=await googleExchangeRead(db,b.google_code);
+   if(!exchangeRow||exchangeRow.kind!=='setup')
+    return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401);
+   try{claims=JSON.parse(exchangeRow.claims_json||'{}')}catch(e){claims=null}
+   if(!claims||!claims.sub||!claims.email)
+    return J({error:'Google sign-in expired. Please tap Continue with Google again.',code:'google_code_expired'},401);
+  }else{
+   try{claims=await verifyGoogleCredential(b.credential,cid)}
+   catch(e){return J({error:'Google login failed. Please try again.'},401)}}
+  const out=await googleLoginWithClaims(env,db,claims,b);
+  if(exchangeRow&&out.s<400)
+   await db.prepare("UPDATE munshi_google_exchange SET used_at=? WHERE code_hash=?").bind(now(),exchangeRow.code_hash).run();
+  return J(out.d,out.s)}
  // ============ RAZORPAY WEBHOOK (signature-verified only) ============
  // Raw-body HMAC with RAZORPAY_WEBHOOK_SECRET. Idempotent: duplicate
  // delivery -> 200 duplicate:true, kuch nahi badalta. Amount/currency
@@ -600,7 +671,7 @@ async function api(req,env,url){
   const summary={month,sale_month:r2(sal.filter(inM).reduce((a,x)=>a+x.total,0)),received_month:r2(sal.filter(inM).reduce((a,x)=>a+x.received,0)),sale_today:r2(sal.filter(x=>x.date===today()).reduce((a,x)=>a+x.total,0)),expense_month:r2(exp.filter(inM).reduce((a,x)=>a+x.amount,0)),dues_total:r2(Object.values(dues).reduce((a,x)=>a+x,0)),dues_by_customer:dues,stock,models:Object.keys(stock),customers:Object.keys(dues),payable_manufacturers:r2(pur.reduce((a,x)=>a+Math.max(x.total-x.paid,0),0))};
   const sys='You are Naiyer AI inside CounterVault for a shop owner. Understand English/Hindi/Hinglish/Punjabi, reply in simple English, short. Answer ONLY from this summary JSON, never invent numbers: '+JSON.stringify(summary)+' Return ONLY JSON, no markdown: {"reply":"...","action":null} OR action one of {"kind":"stockadd","model":"exact model","qty":5} {"kind":"stockkam","model":"exact model","qty":2} {"kind":"payment","customer":"exact customer","amount":5000} {"kind":"bill","customer":"name","model":"exact model","qty":1,"total":23600,"received":0}. Use action only when owner clearly asks to do that work and all details are present; otherwise action null and ask what is missing. Money actions will need owner Confirm.';
   const msgs=[{role:'system',content:sys}];
-  for(const h of (Array.isArray(b.history)?b.history.slice(-6):[]))if(h&&(h.role==='user'||h.role==='assistant')&&h.content)msgs.push({role:h.role,content:String(h.content).slice(0,500)});
+  for(const h of (Array.isArray(b.history)?b.history.slice(-6):[]))if(h&&h.role==='user'&&h.content)msgs.push({role:'user',content:String(h.content).slice(0,500)}); // client-forged assistant history drop (2026-12-30 audit)
   msgs.push({role:'user',content:msg});
   try{
    const r=await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fp8-fast',{messages:msgs,max_tokens:300});
@@ -1038,14 +1109,37 @@ main{padding-bottom:104px}
 @media(max-width:430px){.brandSub{display:none}header select{max-width:104px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
 @media(max-width:560px){.grid{grid-template-columns:1fr 1fr}.big{font-size:34px}.card{margin:12px;padding:18px}}
+:root{--nm-accent:#f0b429}
+/* NM premium micro-interactions (2026-12-30 design reels, own code, no library):
+   animated theme switch, press feedback, focus/input feedback, skeleton,
+   empty-state fade, contained overscroll. Swipe/hold destructive actions
+   deliberately NOT added (accidental delete/payment risk on phone). */
+html{scroll-behavior:auto}
+body,.card,section,header,nav,button,input,select,textarea{transition:background-color .35s ease,color .35s ease,border-color .35s ease,box-shadow .25s ease}
+button,a,[role=button]{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button{transition:transform .12s ease,box-shadow .2s ease,background-color .2s ease,opacity .2s ease}
+button:active{transform:scale(.97)}
+@media(hover:hover){button:hover{transform:translateY(-1px)} .card:hover{transform:translateY(-2px)}}
+.card{transition:transform .25s ease,box-shadow .25s ease,background-color .35s ease}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--nm-accent,#6d5cff);outline-offset:2px}
+input,select,textarea{transition:border-color .2s ease,box-shadow .2s ease,background-color .35s ease}
+input:user-invalid,select:user-invalid,textarea:user-invalid{border-color:#e5484d!important;box-shadow:0 0 0 3px rgba(229,72,77,.18)}
+input:user-valid{border-color:#2fb67c}
+.nm-skeleton{position:relative;overflow:hidden;background:rgba(140,150,170,.18);border-radius:14px;min-height:18px;color:transparent!important}
+.nm-skeleton::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.45) 50%,transparent 80%);animation:nmShimmer 1.2s infinite;transform:translateX(-100%)}
+@keyframes nmShimmer{to{transform:translateX(100%)}}
+.nm-empty{animation:nmFadeUp .35s ease both}
+@keyframes nmFadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#drawer,#side,.sheet,#aiPanel,#naiyerChat{overscroll-behavior:contain}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style></head><body>
 <div id="splash"><div class="face">◉‿◉</div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
-<header><button class="ghost burger" onclick="toggleDrawer()" aria-label="Menu">☰</button><div class="brandTile">◉‿◉</div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" onchange="setLang(this.value)"><option value="en">English</option><option value="hi">Hindi</option><option value="hing">Hinglish</option><option value="pa">Punjabi</option></select></header>
+<header><button class="ghost burger" onclick="toggleDrawer()" aria-label="Menu">☰</button><div class="brandTile">◉‿◉</div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" onchange="setLang(this.value)"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
 <nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px">◉‿◉</div><div class="drawerFirm" id="drawerName">CounterVault</div><div class="muted" style="margin:0 4px 14px">Powered by NM Enterprises</div><div id="menu"></div></nav>
 <div id="scrim" onclick="closeDrawer()"></div><main id="app"></main><nav id="bottomnav"></nav><div id="aiSheet" onclick="if(event.target===this)closeAi()"><div id="aiPanel"></div></div>
 <script>setTimeout(function(){var s=document.getElementById('splash');if(s){s.style.opacity=0;setTimeout(function(){s.remove()},400)}},2500)</script>
 <script>
-let T=localStorage.token||'',U=null,view='home',EDIT=null,DC=null,DCt=0,MC=null,LANG=localStorage.lang||'en',locked=false,lastAct=Date.now(),PREFILL_MODEL='',LAST_BILL=null;
+let T=localStorage.token||'',U=null,view='home',EDIT=null,DC=null,DCt=0,MC=null,LANG=['en','hi','pa'].includes(localStorage.lang)?localStorage.lang:'en',locked=false,lastAct=Date.now(),PREFILL_MODEL='',LAST_BILL=null;
 const L={en:{ai:'Naiyer AI',home:'Home',buy:'Stock In',sell:'Make Bill',bill:'Bill',expense:'Expense',whatsapp:'Dues',bills:'Bills',report:'Report',security:'Security',support:'Help / Support',stock:'Stock',plans:'Plans',login:'Login',register:'Create account',makeBill:'Make Bill',stockIn:'Stock In',customer:'Customer name',model:'Model',totalAmt:'Total amount ₹',received:'Received ₹',balance:'Balance',moreDetails:'More details',saveBill:'Save Bill',lowStock:'Low stock',toCollect:'To collect',toPay:'To pay',stockLeft:'Stock left',grossProfit:'Gross profit',operatingProfit:'Operating profit',cashflow:'Cashflow',stockValue:'Stock value'},
 hi:{ai:'Naiyer AI',home:'होम',buy:'माल आया',sell:'बिल बनाएं',bill:'बिल',expense:'खर्च',whatsapp:'लेना-देना',bills:'बिल',report:'रिपोर्ट',security:'सुरक्षा',support:'मदद',stock:'स्टॉक',login:'लॉगिन',register:'खाता बनाएं',makeBill:'बिल बनाएं',stockIn:'माल आया',customer:'ग्राहक का नाम',model:'मॉडल',totalAmt:'कुल कीमत ₹',received:'मिला ₹',balance:'बचा',moreDetails:'और जानकारी',saveBill:'बिल सेव करें',lowStock:'कम स्टॉक',toCollect:'लेना है',toPay:'देना है',stockLeft:'बचा स्टॉक',grossProfit:'सकल लाभ',operatingProfit:'परिचालन लाभ',cashflow:'नकद प्रवाह',stockValue:'स्टॉक मूल्य'},
 hing:{ai:'Naiyer AI',home:'Home',buy:'Maal Aaya',sell:'Bill Banao',bill:'Bill',expense:'Kharcha',whatsapp:'Lena-Dena',bills:'Bill',report:'Report',security:'Security',support:'Help / Support',stock:'Stock',login:'Login',register:'Account Banao',makeBill:'Bill Banao',stockIn:'Maal Aaya',customer:'Customer naam',model:'Model',totalAmt:'Kul keemat ₹',received:'Kitna mila ₹',balance:'Bacha',moreDetails:'Aur details',saveBill:'Bill Save Karo',lowStock:'Kam stock',toCollect:'Lena hai',toPay:'Dena hai',stockLeft:'Stock bacha',grossProfit:'Gross profit',operatingProfit:'Operating profit',cashflow:'Cashflow',stockValue:'Stock value'},
@@ -1071,7 +1165,7 @@ const hasF=f=>RANK_JS[myPlan()]>=RANK_JS[FEAT_JS[f]];
 function lockCard(f){const need=FEAT_JS[f],label={whatsapp_reminder:'One-tap WhatsApp reminders',low_stock:'Low-stock alerts',naiyer_chat:'Naiyer AI chat',report:'Profit and CA/GST report'}[f];return '<div class=card style="text-align:center"><div style="font-size:34px">🔒</div><h3>'+label+'</h3><p class=muted>This is in the <b>'+PLAN_JS[need].name+' plan</b> — ₹'+PLAN_JS[need].monthly+'/month or ₹'+PLAN_JS[need].yearly.toLocaleString('en-IN')+'/year (2 months free on yearly).</p><button onclick="go(\\'plans\\')">See plans & upgrade</button></div>'}
 async function waReminder(phone,msg){try{const d=await api('/api/whatsapp-reminder','POST',{phone,message:msg});open(d.link,'_blank')}catch(e){alert(e.message);go('plans')}}
 function applyBrand(){document.title=APP_NAME;['title','drawerName','splashName'].forEach(i=>{const e=$(i);if(e)e.textContent=APP_NAME})}applyBrand();
-function setLang(v){LANG=v;localStorage.lang=v;render()}
+function setLang(v){LANG=['en','hi','pa'].includes(v)?v:'en';localStorage.lang=LANG;render()}try{document.getElementById('lang').value=LANG}catch(e){}
 const istToday=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
 const _busy=new Set();async function once(key,fn){if(_busy.has(key))return;_busy.add(key);try{return await fn()}finally{_busy.delete(key)}}
 async function api(p,m='GET',b){let r;try{r=await fetch(p,{signal:AbortSignal.timeout?AbortSignal.timeout(10000):undefined,method:m,headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:b?JSON.stringify(b):undefined})}catch(e){throw new Error('Network problem. Check your internet and try again.')}const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401&&T&&!p.startsWith('/api/auth/')){T='';U=null;DC=null;localStorage.removeItem('token');setTimeout(()=>render(),0)}const e=new Error(d.error||('Server error '+r.status+'. Please try again.'));e.status=r.status;e.code=d.code;e.data=d;throw e}return d}
@@ -1540,7 +1634,7 @@ async function register(){return once('register',async()=>{const v=authVals();if
 /* Google login (free): button Google se aata hai, password Google ke paas
    rehta hai. Server ID token verify karke hi session deta hai. Client ID
    set na ho to saaf "coming soon" — fake button nahi. */
-let _googleInit=false;
+let _googleInit=false,_pendingGoogleCode=null;
 /* Onboarding: naya Google account firm details + consent ke baad hi banta
    hai. Credential sirf memory me (localStorage kabhi nahi); details screen
    se wahi dobara bhejta hai — Google phir tap nahi karna padta. Pehle se
@@ -1563,7 +1657,7 @@ function onboardingHtml(pr,mode){
    ?'<button class=ghost style="width:100%;margin-top:10px" onclick="cancelGoogleOnboarding()">Back to login</button>'
    :'<button class=ghost style="width:100%;margin-top:10px" onclick="logout()">Logout</button>')
  +'</div>'}
-function cancelGoogleOnboarding(){_pendingGoogle=null;render()}
+function cancelGoogleOnboarding(){_pendingGoogle=null;_pendingGoogleCode=null;render()}
 async function submitOnboarding(mode){
  const firm=$('obFirm').value.trim(),phone=$('obPhone').value.trim(),
   address=$('obAddr').value.trim(),gstin=$('obGstin').value.trim().toUpperCase();
@@ -1576,10 +1670,10 @@ async function submitOnboarding(mode){
  const btn=$('obSave');btn.disabled=true;btn.textContent='Saving…';msg.textContent='';
  try{
   if(mode==='google'){
-   if(!_pendingGoogle){cancelGoogleOnboarding();return}
-   const d=await api('/api/auth/google','POST',{credential:_pendingGoogle,
+   if(!_pendingGoogle&&!_pendingGoogleCode){cancelGoogleOnboarding();return}
+   const d=await api('/api/auth/google','POST',{credential:_pendingGoogle,google_code:_pendingGoogleCode,
     firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
-   _pendingGoogle=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;MC=null;window._sup=null;window._act=null;
+   _pendingGoogle=null;_pendingGoogleCode=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;MC=null;window._sup=null;window._act=null;
   }else{
    const d=await api('/api/onboarding','POST',
     {firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
@@ -1587,7 +1681,7 @@ async function submitOnboarding(mode){
   }
   DC=null;render();
  }catch(e){
-  if(mode==='google'&&e.status===401){_pendingGoogle=null;render();
+  if(mode==='google'&&e.status===401){_pendingGoogle=null;_pendingGoogleCode=null;render();
    setTimeout(()=>{const m=$('googleMsg');if(m)m.textContent='Google sign-in expired. Please tap Continue with Google again.'},50);return}
   msg.textContent=e.message;btn.disabled=false;btn.textContent='Save and start';
  }}
@@ -1607,11 +1701,34 @@ async function onGoogleCredential(resp){
    window.scrollTo(0,0);setTimeout(()=>{const f=$('obFirm');if(f)f.focus()},300);return}
   _pendingGoogle=null;googleStatus(e.message,true);alert(e.message)}}
 
+function googleInAppWebview(){
+ const ua=navigator.userAgent||'';
+ if(/FBAN|FBAV|Instagram|Line[/]|MicroMessenger|Twitter/i.test(ua))return true;
+ // iPhone/iPad in-app WKWebView: AppleWebKit hai par Safari token nahi.
+ // Asli Safari/Chrome iOS me Safari/ token hota hai, wahan popup chalta hai.
+ return /(iPhone|iPad|iPod)/.test(ua)&&/AppleWebKit/.test(ua)&&!/Safari[/]/.test(ua)}
+async function handleGoogleRedirectReturn(){
+ const q=new URLSearchParams(location.search);
+ const code=q.get('google_code'),err=q.get('google_error');
+ if(!code&&!err)return false;
+ history.replaceState(null,'',location.pathname);
+ if(err){render();setTimeout(()=>googleStatus(err==='admin_account'
+   ?'This Gmail is the NM admin account. Choose a different Gmail for your shop, or login with email below.'
+   :'Google login failed. Please try again, or use email login.',true),80);return true}
+ try{const d=await api('/api/auth/google/exchange','POST',{code:code});
+  T=d.token;localStorage.setItem('token',d.token);U=d.user;
+  DC=null;MC=null;window._sup=null;window._act=null;await render();return true;
+ }catch(e){
+  if(e.code==='google_setup_required'){
+   _pendingGoogleCode=code;
+   $('app').innerHTML=onboardingHtml((e.data&&e.data.profile)||{},'google');
+   window.scrollTo(0,0);setTimeout(()=>{const f=$('obFirm');if(f)f.focus()},300);return true}
+  render();setTimeout(()=>googleStatus(e.message,true),80);return true}}
 async function initGoogleLogin(){const box=$('googleBtn');if(!box)return;const msg=$('googleMsg');try{
  if(msg)msg.textContent='';
  const cfg=await api('/api/auth/google/config');
  if(!cfg.enabled||!cfg.client_id){box.innerHTML='';if(msg)msg.textContent='Google login coming soon - email login works.';return}
- const draw=()=>{try{if(!_googleInit){google.accounts.id.initialize({client_id:cfg.client_id,callback:onGoogleCredential,itp_support:true});_googleInit=true}
+ const draw=()=>{try{if(!_googleInit){google.accounts.id.initialize(googleInAppWebview()?{client_id:cfg.client_id,ux_mode:'redirect',login_uri:cfg.login_uri||(location.origin+'/api/auth/google/redirect'),auto_select:false}:{client_id:cfg.client_id,callback:onGoogleCredential,ux_mode:'popup',auto_select:false,cancel_on_tap_outside:true,itp_support:true});_googleInit=true}
   const b=$('googleBtn');if(!b)return;b.innerHTML='';
   google.accounts.id.renderButton(b,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',width:Math.min(360,Math.max(240,b.clientWidth||320))});
   const m0=$('googleMsg');if(m0)m0.textContent='';
@@ -1661,7 +1778,7 @@ async function setPin(remove){return once('pin',async()=>{try{let current_pin=''
 async function backup(){try{const d=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));a.download='countervault-backup.json';a.click()}catch(e){alert(e.message)}}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 setTimeout(()=>{const sp=$('splash');if(sp){sp.style.opacity=0;setTimeout(()=>sp.remove(),400)}},900);
-render();
+handleGoogleRedirectReturn().then(done=>{if(!done)render()});
 </script></body></html>`;
 const ADMIN=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Naiyer AI — NM Admin</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#f8fafc;color:#0f172a}header{background:#fff;border-bottom:1px solid #e2e8f0;padding:14px 18px;position:sticky;top:0}main{max-width:1000px;margin:auto;padding:16px}
@@ -1697,7 +1814,7 @@ render();
 const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Contact: contact@nmenterprisesindia.com</p>`;
 export default{async fetch(req,env){try{const url=new URL(req.url);
  if(url.pathname.startsWith('/api/'))return await api(req,env,url);
- const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'",'Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Permissions-Policy':'geolocation=(), microphone=()'};
+ const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout.razorpay.com https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://*.razorpay.com https://pagead2.googlesyndication.com; frame-src https://accounts.google.com https://checkout.razorpay.com https://api.razorpay.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",'Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Strict-Transport-Security':'max-age=31536000; includeSubDomains','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
  const stat=(body,type)=>{let h=2166136261;for(let i=0;i<body.length;i++){h^=body.charCodeAt(i);h=Math.imul(h,16777619)}
   const et='"'+body.length+'-'+(h>>>0).toString(16)+'"';
   if(req.headers.get('If-None-Match')===et)return new Response(null,{status:304,headers:{ETag:et,...secHeaders}});
