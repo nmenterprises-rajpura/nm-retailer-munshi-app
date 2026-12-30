@@ -16,7 +16,7 @@ const now=()=>new Date().toISOString();
 // Business date = India date (IST, no DST). UTC date bill ko subah 5:30 se
 // pehle kal ki date de deta tha.
 const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10);
-const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer'}});
+const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Content-Type-Options':'nosniff','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups'}});
 const num=v=>{const n=parseFloat(v);return isFinite(n)?n:0};
 function gst(taxable,rate,inter){const tax=+(taxable*rate/100).toFixed(2);return inter?{cgst:0,sgst:0,igst:tax,total:+(taxable+tax).toFixed(2)}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0,total:+(taxable+tax).toFixed(2)}}
 function gstFromTotal(total,rate,inter){total=+Number(total||0).toFixed(2);const taxable=rate>0?+(total/(1+rate/100)).toFixed(2):total;const tax=+(total-taxable).toFixed(2);return{taxable,...(inter?{cgst:0,sgst:0,igst:tax}:{cgst:+(tax/2).toFixed(2),sgst:+(tax-tax/2).toFixed(2),igst:0}),total}}
@@ -304,7 +304,7 @@ async function api(req,env,url){
   const email=normEmail(claims.email);
   let u=await db.prepare('SELECT * FROM munshi_users WHERE google_sub=?').bind(claims.sub).first()
    ||await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(email).first();
-  if(u&&u.role==='nm_admin')return J({error:'NM team: please use the admin portal with your password. Google login is for shop owners.'},403);
+  if(u&&u.role==='nm_admin')return J({ok:false,code:'google_admin_account',error:'This Gmail is the NM admin account, so it cannot open a shop. Tap Continue with Google and choose a different Gmail for your shop, or login with email below.'},403);
   if(u&&u.google_sub&&u.google_sub!==claims.sub)return J({error:'This email is linked to a different Google account.'},409);
   // Onboarding step (2026-12-29): naya Google account firm details +
   // consent ke bina NAHI banta (pehle firm_name me bande ka naam pad jata
@@ -1433,7 +1433,7 @@ async function submitOnboarding(mode){
    if(!_pendingGoogle){cancelGoogleOnboarding();return}
    const d=await api('/api/auth/google','POST',{credential:_pendingGoogle,
     firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
-   _pendingGoogle=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;
+   _pendingGoogle=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;MC=null;window._sup=null;window._act=null;
   }else{
    const d=await api('/api/onboarding','POST',
     {firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
@@ -1445,27 +1445,31 @@ async function submitOnboarding(mode){
    setTimeout(()=>{const m=$('googleMsg');if(m)m.textContent='Google sign-in expired. Please tap Continue with Google again.'},50);return}
   msg.textContent=e.message;btn.disabled=false;btn.textContent='Save and start';
  }}
+function googleStatus(msg,isErr){const m=$('googleMsg');if(!m)return;m.textContent=msg||'';
+ m.style.color=isErr?'#b3261e':'';m.style.fontWeight=isErr?'700':'';
+ if(msg)m.scrollIntoView({block:'center'})}
 async function onGoogleCredential(resp){
- _pendingGoogle=resp.credential;
+ _pendingGoogle=resp.credential;googleStatus('Gmail selected. Signing you in…');
  try{const firmEl=$('firm');
   const d=await api('/api/auth/google','POST',{credential:resp.credential,
    firm_name:firmEl?firmEl.value.trim():''});
-  _pendingGoogle=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;render()
+  _pendingGoogle=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;
+  DC=null;MC=null;window._sup=null;window._act=null;await render()
  }catch(e){
   if(e.code==='google_setup_required'){
    $('app').innerHTML=onboardingHtml((e.data&&e.data.profile)||{},'google');
    window.scrollTo(0,0);setTimeout(()=>{const f=$('obFirm');if(f)f.focus()},300);return}
-  _pendingGoogle=null;alert(e.message)}}
+  _pendingGoogle=null;googleStatus(e.message,true);alert(e.message)}}
 
 async function initGoogleLogin(){const box=$('googleBtn');if(!box)return;const msg=$('googleMsg');try{
  if(msg)msg.textContent='';
  const cfg=await api('/api/auth/google/config');
  if(!cfg.enabled||!cfg.client_id){box.innerHTML='';if(msg)msg.textContent='Google login coming soon - email login works.';return}
- const draw=()=>{try{if(!_googleInit){google.accounts.id.initialize({client_id:cfg.client_id,callback:onGoogleCredential});_googleInit=true}
+ const draw=()=>{try{if(!_googleInit){google.accounts.id.initialize({client_id:cfg.client_id,callback:onGoogleCredential,itp_support:true});_googleInit=true}
   const b=$('googleBtn');if(!b)return;b.innerHTML='';
   google.accounts.id.renderButton(b,{type:'standard',theme:'outline',size:'large',text:'continue_with',shape:'pill',width:Math.min(360,Math.max(240,b.clientWidth||320))});
   const m0=$('googleMsg');if(m0)m0.textContent='';
-  let tries=0;const poll=setInterval(()=>{tries++;const bb=$('googleBtn'),mm=$('googleMsg');if(!bb){clearInterval(poll);return}if(bb.querySelector('iframe')){if(mm)mm.textContent='';clearInterval(poll)}else if(tries>=25){clearInterval(poll);bb.innerHTML='<button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button>';if(mm)mm.textContent='Google button could not load in this browser. Tap Continue with Google to retry, open in Safari/Chrome, or use email login.'}},100);
+  let tries=0;const poll=setInterval(()=>{tries++;const bb=$('googleBtn'),mm=$('googleMsg');if(!bb){clearInterval(poll);return}if(bb.querySelector('iframe')){if(mm)mm.textContent='';clearInterval(poll)}else if(tries>=100){clearInterval(poll);bb.innerHTML='<button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button>';if(mm)mm.textContent='Google button could not load in this browser. Tap Continue with Google to retry, open in Safari/Chrome, or use email login.'}},100);
  }catch(e){const mm=$('googleMsg');if(mm)mm.textContent='Google login could not load. Tap Continue with Google to retry, or use email login.'}};
  if(window.google&&google.accounts&&google.accounts.id)draw();
  else{const sc=document.createElement('script');sc.src='https://accounts.google.com/gsi/client';sc.async=true;
@@ -1547,7 +1551,7 @@ render();
 const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Contact: contact@nmenterprisesindia.com</p>`;
 export default{async fetch(req,env){try{const url=new URL(req.url);
  if(url.pathname.startsWith('/api/'))return await api(req,env,url);
- const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'",'Referrer-Policy':'same-origin','Permissions-Policy':'geolocation=(), microphone=()'};
+ const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'",'Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Permissions-Policy':'geolocation=(), microphone=()'};
  const stat=(body,type)=>{let h=2166136261;for(let i=0;i<body.length;i++){h^=body.charCodeAt(i);h=Math.imul(h,16777619)}
   const et='"'+body.length+'-'+(h>>>0).toString(16)+'"';
   if(req.headers.get('If-None-Match')===et)return new Response(null,{status:304,headers:{ETag:et,...secHeaders}});
