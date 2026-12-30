@@ -80,7 +80,7 @@ async function googleLoginWithClaims(env,db,claims,b){
  if(u&&u.google_sub&&u.google_sub!==claims.sub)return{s:409,d:{error:'This email is linked to a different Google account.'}};
  const det=onboardingDetails(b);
  const needsSetup=!u||(u.onboarding_done===0||u.onboarding_done==='0');
- if(needsSetup&&(!det.firm_name||!b.consent||det.error))
+ if(needsSetup&&(!det.firm_name||!b.consent||!b.age_confirmed||det.error))
   return{s:400,d:{ok:false,code:'google_setup_required',
    error:det.error||'Almost done — add your firm details to finish creating your account.',
    profile:{email,name:String(claims.name||'').slice(0,120),
@@ -483,8 +483,9 @@ async function api(req,env,url){
   if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);
   if(b.password.length<6)return J({error:'Password must be at least 6 characters'},400);
   if(b.password.length>128)return J({error:'Password is too long (maximum 128 characters)'},400);
+  if(!b.consent||!b.age_confirmed)return J({error:'Please confirm you are 18 or older and accept the Terms & Privacy Policy.'},400);
   if(await db.prepare('SELECT id FROM munshi_users WHERE lower(email)=?').bind(b.email).first())return J({error:'Account already exists. Please login.'},409);
-  let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,onboarding_done,created_at) VALUES(?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now()).run()}
+  let r;try{r=await db.prepare('INSERT INTO munshi_users(email,password_hash,role,firm_name,consent_at,onboarding_done,created_at) VALUES(?,?,?,?,?,1,?)').bind(b.email,await hashPw(b.password),'retailer',str(b.firm_name,120),now(),now()).run()}
   catch(e){return J({error:'Account already exists. Please login.'},409)}
   const u=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(r.meta.last_row_id).first();await log(db,u.id,'register',u.email);return J({token:await session(env,u.id),user:pub(u)})}
  if(p==='/api/auth/login'&&req.method==='POST'){const b=await bodyJson(req);b.email=normEmail(b.email);if(!b.email)return J({error:'Enter your email first'},400);if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(b.email))return J({error:'Please enter a correct email address'},400);if(typeof b.password!=='string'||!b.password)return J({error:'Enter your password first'},400);if(b.password.length>128)return J({error:'Wrong email or password. New user? Tap Create account.'},401);const loginKey='login:'+(req.headers.get('cf-connecting-ip')||'unknown')+':'+b.email;if(guessBlocked(loginKey))return J({error:'Too many wrong tries. Wait 15 minutes and try again.'},429);const u=await db.prepare('SELECT * FROM munshi_users WHERE lower(email)=?').bind(b.email).first();if(!u||!await checkPw(b.password||'',u.password_hash)){guessFail(loginKey);return J({error:'Wrong email or password. New user? Tap Create account.'},401)}guessOk(loginKey);if(isFrozen(u))return J({error:'Your account is frozen by NM Enterprises. Please contact support.',code:'account_frozen'},403);await log(db,u.id,'login','');return J({token:await session(env,u.id),user:pub(u)})}
@@ -708,7 +709,7 @@ async function api(req,env,url){
   const b=await bodyJson(req),det=onboardingDetails(b);
   if(!det.firm_name)return J({error:'Enter your firm / shop name first.'},400);
   if(det.error)return J({error:det.error},400);
-  if(!b.consent)return J({error:'Please accept the Terms & Privacy Policy.'},400);
+  if(!b.consent||!b.age_confirmed)return J({error:'Please confirm you are 18 or older and accept the Terms & Privacy Policy.'},400);
   await db.prepare('UPDATE munshi_users SET firm_name=?,phone=?,address=?,gstin=?,consent_at=?,onboarding_done=1 WHERE id=?')
    .bind(det.firm_name,det.phone,det.address,det.gstin,now(),u.id).run();
   const u2=await db.prepare('SELECT * FROM munshi_users WHERE id=?').bind(u.id).first();
@@ -1550,7 +1551,7 @@ function liveCalc(){const tot=parseFloat(($('totalamt')||{}).value)||0,rec=parse
 function qtyBadge(v){return '<span class="qtybadge '+(v<=1?'red':v<=2?'amber':'ok')+'">'+v+(v<=2?' · low':'')+'</span>'}
 function filterStock(q){q=String(q||'').toLowerCase();document.querySelectorAll('.stockrow').forEach(r=>r.style.display=r.dataset.m.toLowerCase().includes(q)?'':'none')}
 async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app');
- if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder=Password><input id=firm placeholder="Firm name (new account)"><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
+ if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback onclick="initGoogleLogin()" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder=Password><input id=firm placeholder="Firm name (new account)"><label class=muted style="display:block;margin:6px 0"><input type=checkbox id=regConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a> (for new account)</label><button onclick="login()">'+t('login')+'</button> <button class=ghost onclick="register()">'+t('register')+'</button><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
  try{if(!U)U=(await api('/api/me')).user}catch(e){logout();return}
  if(U&&U.needs_onboarding){app.innerHTML=onboardingHtml({email:U.email,firm_name:U.firm_name,phone:U.phone,address:U.address,gstin:U.gstin},'session');return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button onclick="unlock()">Unlock</button></div>';return}
@@ -1630,7 +1631,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
 }
 function authVals(){const email=$('email').value.trim().toLowerCase(),password=$('pw').value;if(!email){alert('Enter your email first');return null}if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i.test(email)){alert('Enter a correct email');return null}if(!password){alert('Enter your password first');return null}return{email,password}}
 async function login(){return once('login',async()=>{const v=authVals();if(!v)return;try{const d=await api('/api/auth/login','POST',v);T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
-async function register(){return once('register',async()=>{const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim()});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
+async function register(){return once('register',async()=>{const v=authVals();if(!v)return;if(v.password.length<6){alert('Keep the password at least 6 characters');return}try{if(!$('regConsent').checked){alert('Please confirm you are 18 or older and accept the Terms & Privacy Policy.');return}const d=await api('/api/auth/register','POST',{...v,firm_name:$('firm').value.trim(),consent:true,age_confirmed:true});T=d.token;localStorage.token=T;U=d.user;render()}catch(e){alert(e.message)}})}
 /* Google login (free): button Google se aata hai, password Google ke paas
    rehta hai. Server ID token verify karke hi session deta hai. Client ID
    set na ho to saaf "coming soon" — fake button nahi. */
@@ -1650,7 +1651,7 @@ function onboardingHtml(pr,mode){
  +'<label>Phone / WhatsApp</label><input id=obPhone type=tel inputmode=tel placeholder="Phone / WhatsApp" value="'+esc(pr.phone||'')+'">'
  +'<label>Address</label><input id=obAddr placeholder="Shop address" value="'+esc(pr.address||'')+'">'
  +'<label>GSTIN (optional)</label><input id=obGstin placeholder="GSTIN (optional)" autocapitalize=characters value="'+esc(pr.gstin||'')+'">'
- +'<label class=muted><input type=checkbox id=obConsent style="width:auto"> I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a></label>'
+ +'<label class=muted><input type=checkbox id=obConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a></label>'
  +'<p class=muted id=obMsg style="color:#b3261e"></p>'
  +'<button id=obSave style="width:100%" onclick="submitOnboarding(\\''+mode+'\\')">Save and start</button>'
  +(mode==='google'
@@ -1666,17 +1667,17 @@ async function submitOnboarding(mode){
  const digits=phone.replace(/\\D/g,'');
  if(phone&&(digits.length<10||digits.length>15)){msg.textContent='Enter a correct phone / WhatsApp number, or leave it blank.';return}
  if(gstin&&!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)){msg.textContent='GSTIN format looks wrong. Check it, or leave it blank.';return}
- if(!$('obConsent').checked){msg.textContent='Please accept the Terms & Privacy Policy.';return}
+ if(!$('obConsent').checked){msg.textContent='Please confirm you are 18 or older and accept the Terms & Privacy Policy.';return}
  const btn=$('obSave');btn.disabled=true;btn.textContent='Saving…';msg.textContent='';
  try{
   if(mode==='google'){
    if(!_pendingGoogle&&!_pendingGoogleCode){cancelGoogleOnboarding();return}
    const d=await api('/api/auth/google','POST',{credential:_pendingGoogle,google_code:_pendingGoogleCode,
-    firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
+    firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true,age_confirmed:true});
    _pendingGoogle=null;_pendingGoogleCode=null;T=d.token;localStorage.setItem('token',d.token);U=d.user;MC=null;window._sup=null;window._act=null;
   }else{
    const d=await api('/api/onboarding','POST',
-    {firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true});
+    {firm_name:firm,phone:phone,address:address,gstin:gstin,consent:true,age_confirmed:true});
    U=d.user;
   }
   DC=null;render();
@@ -1811,7 +1812,7 @@ async function logout(){const old=T;T='';D=null;localStorage.removeItem('atoken'
 render();
 </script></body></html>
 `;
-const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Contact: contact@nmenterprisesindia.com</p>`;
+const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Only a person who is 18 or older may create an account. If you enter personal data of a customer who is under 18, you must first take verifiable parent/guardian consent as required under India's DPDP Act, 2023, and must not use that data for tracking, profiling or targeted advertising to the child. You may ask for access, correction, export or deletion of your data, and withdraw consent, by emailing contact@nmenterprisesindia.com; grievance: NM Enterprises, Plot 8 Peer Nagar Neelpur, Rajpura 140401, Punjab — reply within 7 working days. CounterVault uses no session-replay or analytics tracking and loads no Google Fonts or font CDN (system fonts only). Google sign-in and Razorpay checkout, when used, are provided by those companies, who receive the technical data needed for that step (such as IP address). The Free plan shows NM Enterprises' own promotions; third-party ads (for example Google AdSense) are not loaded unless NM Enterprises enables them, in which case this policy will be updated first and the ad provider may receive IP/device data and use cookies. We send only transactional email (login codes, payment/support); any future marketing email will be opt-in only, identify NM Enterprises with our postal address, and include a working unsubscribe link honoured within 10 business days. Contact: contact@nmenterprisesindia.com</p>`;
 export default{async fetch(req,env){try{const url=new URL(req.url);
  if(url.pathname.startsWith('/api/'))return await api(req,env,url);
  const secHeaders={'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout.razorpay.com https://pagead2.googlesyndication.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://*.razorpay.com https://pagead2.googlesyndication.com; frame-src https://accounts.google.com https://checkout.razorpay.com https://api.razorpay.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",'Referrer-Policy':'strict-origin-when-cross-origin','Cross-Origin-Opener-Policy':'same-origin-allow-popups','Strict-Transport-Security':'max-age=31536000; includeSubDomains','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
