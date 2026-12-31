@@ -217,14 +217,22 @@ const bodyJson=async req=>{try{const t=await req.text();if(t.length>2600000)thro
 // taaki cross-site form CSRF na kar sake (custom header = CORS preflight,
 // aur API koi CORS header nahi deta). Purane client ka localStorage token
 // ab kaam nahi karega — ek baar dobara login karna hoga.
-const SESSION_MAX_AGE=14*86400;
+const SESSION_MAX_AGE=30*86400; // sliding: daily use = logout nahi, 30 din inactive = logout
+const __renewCookie=new WeakMap();
 const sessionCookie=t=>'__Host-cv_session='+t+'; Path=/; Max-Age='+SESSION_MAX_AGE+'; HttpOnly; Secure; SameSite=Strict';
 const clearSessionCookie='__Host-cv_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict';
 const cookieToken=req=>((req.headers.get('cookie')||'').match(/(?:^|;\s*)__Host-cv_session=([^;]+)/)||[])[1]||'';
 async function auth(req,env){
  if(!req.headers.get('x-cv-client'))return null;
  const t=cookieToken(req);if(!t||t.length>256)return null;
- return await env.DB.prepare('SELECT u.* FROM munshi_sessions s JOIN munshi_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(t),now()).first()}
+ const u=await env.DB.prepare('SELECT u.*,s.expires_at AS __sess_exp,s.created_at AS __sess_created FROM munshi_sessions s JOIN munshi_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(t),now()).first();
+ if(!u)return null;
+ if(u.role==='nm_admin'&&Date.now()-new Date(u.__sess_created).getTime()>3*864e5)return null; // admin 3 din absolute
+ if(u.role!=='nm_admin'&&new Date(u.__sess_exp).getTime()<Date.now()+29*864e5){
+  // Sliding renewal throttled ~1/day; cookie wrapper response me renew.
+  await env.DB.prepare('UPDATE munshi_sessions SET expires_at=? WHERE token_hash=?').bind(new Date(Date.now()+SESSION_MAX_AGE*1000).toISOString(),await sha(t)).run();
+  __renewCookie.set(req,sessionCookie(t));}
+ delete u.__sess_exp;delete u.__sess_created;return u}
 async function session(env,uid){const t=randToken();await env.DB.prepare('INSERT INTO munshi_sessions(token_hash,user_id,expires_at,created_at) VALUES(?,?,?,?)').bind(await sha(t),uid,new Date(Date.now()+SESSION_MAX_AGE*1000).toISOString(),now()).run();return t}
 // ---- Transactional email (Resend) + one-time auth tokens ----
 // RESEND_API_KEY dashboard secret se aata hai; na ho to email nahi jata
@@ -1345,7 +1353,7 @@ async function api(req,env,url){
  if(p==='/api/backup'&&req.method==='GET'){const t=async q=>(await db.prepare(q).bind(u.id).all()).results;return J({firm:pub(u),manufacturers:await t('SELECT * FROM munshi_manufacturers WHERE user_id=?'),purchases:await t('SELECT * FROM munshi_purchases WHERE user_id=?'),sales:await t('SELECT * FROM munshi_sales WHERE user_id=?'),expenses:await t('SELECT * FROM munshi_expenses WHERE user_id=?'),inventory_ledger:await t('SELECT * FROM munshi_inventory_ledger WHERE user_id=? ORDER BY seq'),payments:await t('SELECT * FROM munshi_payments WHERE user_id=?'),money_entries:await t('SELECT * FROM munshi_money_entries WHERE user_id=?'),audit_log:await t('SELECT * FROM munshi_audit_log WHERE user_id=? ORDER BY id')})}
  return J({error:'Not found'},404);
 }
-const PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CounterVault — Powered by NM Enterprises</title><meta name="description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><link rel="canonical" href="https://counter.nmenterprisesindia.com/"><meta property="og:type" content="website"><meta property="og:site_name" content="CounterVault"><meta property="og:title" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta property="og:description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><meta property="og:url" content="https://counter.nmenterprisesindia.com/"><meta property="og:image" content="https://nmenterprisesindia.com/og-countervault.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta name="twitter:description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><meta name="twitter:image" content="https://nmenterprisesindia.com/og-countervault.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0e7c72"><style nonce="__CSP_NONCE__">
+const PAGE=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CounterVault — Powered by NM Enterprises</title><meta name="description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><link rel="canonical" href="https://counter.nmenterprisesindia.com/"><meta property="og:type" content="website"><meta property="og:site_name" content="CounterVault"><meta property="og:title" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta property="og:description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><meta property="og:url" content="https://counter.nmenterprisesindia.com/"><meta property="og:image" content="https://nmenterprisesindia.com/og-countervault.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="CounterVault — Billing, Stock &amp; Dues App by NM Enterprises"><meta name="twitter:description" content="GST bills, stock, customer dues, profit reports and Naiyer AI for shops and retailers. Naiyer AI prepares the work, you confirm in one tap."><meta name="twitter:image" content="https://nmenterprisesindia.com/og-countervault.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0B1B33"><link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg"><style nonce="__CSP_NONCE__">
 :root{--bg:#f4f6f1;--paper:#fffdf8;--ink:#16233f;--mut:#5d6b82;--line:#e3e8dc;--teal:#0e7c72;--teal2:#12a594;--coral:#ff6a4d;--coral2:#ff8a5c;--violet:#6d5df6;--violet2:#9b7bff;--sun:#ffc53d;--mint:#dff3ec;--peach:#ffe7dc;--lav:#e9e5ff;--spring:cubic-bezier(.22,1.36,.36,1);--ease:cubic-bezier(.22,1,.36,1)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:radial-gradient(700px 420px at 90% -5%,#ffe7dc 0,transparent 60%),radial-gradient(650px 420px at -10% 20%,#dff3ec 0,transparent 55%),var(--bg);color:var(--ink);line-height:1.5;overflow-x:hidden}
 #splash{position:fixed;inset:0;background:linear-gradient(160deg,#fffdf8,#dff3ec 55%,#e9e5ff);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:200;transition:opacity .5s}
@@ -1471,9 +1479,9 @@ details.more[open] summary{margin-bottom:8px}
 --sun:#f59e0b;--mint:#e3e6f5;--peach:#fef3c7;--lav:#e0e7ff;--navy:#141b34;--navy2:#232a5e;--amber:#f59e0b;--amber2:#fbbf24}
 body{background:linear-gradient(180deg,#e3e6f5 0,#eceef6 240px,#eceef6 100%);color:var(--ink)}
 #splash{background:linear-gradient(165deg,#eef0fa,#e0e7ff 55%,#fef3c7)}
-.face{background:linear-gradient(145deg,var(--navy2),var(--navy) 55%,#0b1026);box-shadow:0 24px 48px rgba(20,27,52,.35),inset 0 -6px 0 var(--amber)}
+.face{background:transparent;box-shadow:0 24px 48px rgba(11,27,51,.35)}
 header{background:linear-gradient(120deg,var(--navy),var(--navy2));color:#fff;border-bottom:3px solid var(--amber);padding:12px 14px}
-.brandTile{background:linear-gradient(145deg,var(--amber2),var(--amber));color:var(--navy);box-shadow:0 10px 22px rgba(245,158,11,.35)}
+.brandTile{background:transparent;box-shadow:0 10px 22px rgba(11,27,51,.28);overflow:hidden}
 .brandSub{color:#aab3d6}
 header .burger{background:rgba(255,255,255,.1);color:#fff;border:1.5px solid rgba(255,255,255,.25);box-shadow:none}
 #lang{background:rgba(255,255,255,.12);color:#fff;border:1.5px solid rgba(255,255,255,.3)}
@@ -1596,10 +1604,50 @@ input:user-valid{border-color:#2fb67c}
 @keyframes nmFadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 #drawer,#side,.sheet,#aiPanel,#naiyerChat{overscroll-behavior:contain}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
+/* NM animation pack (2026-12-31) — own code, no library/copy.
+   Animated numbers, AI input, status pill, glass dock, accordion,
+   scroll reveal. Reduced-motion fully respected below. */
+/* --- scroll reveal (initial state only when JS adds .nm-rv) --- */
+.nm-rv{opacity:0;transform:translateY(22px) scale(.985);transition:opacity .7s cubic-bezier(.22,1,.36,1),transform .7s cubic-bezier(.22,1,.36,1);will-change:opacity,transform}
+.nm-rv.nm-in{opacity:1;transform:none}
+/* --- animated numbers --- */
+.nm-num{font-variant-numeric:tabular-nums}
+.nm-num.nm-counting{text-shadow:0 0 18px rgba(245,158,11,.35)}
+/* --- status pill --- */
+.nm-status{display:inline-flex!important;align-items:center;gap:6px}
+.nm-status::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:currentColor;opacity:.9;animation:nmPulse 2s ease-in-out infinite}
+@keyframes nmPulse{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,.45);transform:scale(1)}50%{box-shadow:0 0 0 5px rgba(16,185,129,0);transform:scale(1.15)}}
+/* --- AI input: animated gradient underline + focus glow (layout-safe) --- */
+.nm-ai-wrap{position:relative}
+.nm-ai-wrap::after{content:"";position:absolute;left:14px;right:14px;bottom:2px;height:3px;border-radius:99px;background:linear-gradient(120deg,#f59e0b,#10b981,#0ea5e9,#f59e0b);background-size:300% 100%;transform:scaleX(0);transform-origin:left;transition:transform .45s cubic-bezier(.22,1,.36,1);pointer-events:none;animation:nmAiFlow 6s linear infinite}
+.nm-ai-wrap:focus-within::after{transform:scaleX(1)}
+.nm-ai-wrap.nm-thinking::after{transform:scaleX(1);animation-duration:1.1s}
+@keyframes nmAiFlow{to{background-position:300% 0}}
+.nm-ai-input{caret-color:#f59e0b;transition:box-shadow .35s ease,border-color .35s ease}
+.nm-ai-input:focus{box-shadow:0 10px 34px rgba(245,158,11,.30),0 0 0 4px rgba(16,185,129,.16)!important;border-color:#f59e0b!important}
+.nm-ai-wrap button{transition:transform .3s cubic-bezier(.34,1.56,.64,1)}
+.nm-ai-wrap.nm-has-text button{transform:scale(1.12) rotate(-8deg)}
+/* --- glass dock --- */
+.bottomNav,#bottomnav,.nm-dock{backdrop-filter:blur(22px) saturate(1.6)!important;-webkit-backdrop-filter:blur(22px) saturate(1.6)!important;background:rgba(255,255,255,.62)!important;border:1px solid rgba(255,255,255,.65)!important;box-shadow:0 18px 44px rgba(15,23,42,.22),inset 0 1px 0 rgba(255,255,255,.8)!important}
+[data-theme="dark"] .bottomNav,[data-theme="dark"] #bottomnav{background:rgba(15,23,42,.55)!important;border-color:rgba(255,255,255,.14)!important}
+.bottomNav button,#bottomnav button,.nm-dock button,.bottomNav a,#bottomnav a{transition:transform .28s cubic-bezier(.34,1.56,.64,1)}
+.bottomNav button:active,#bottomnav button:active{transform:scale(.9)}
+/* --- accordion --- */
+details.nm-acc summary{cursor:pointer}
+details.nm-acc summary .plus,details.nm-acc summary::after{transition:transform .45s cubic-bezier(.34,1.56,.64,1)}
+.faq-a{transition:max-height .6s cubic-bezier(.22,1,.36,1)!important}
+.faq-item{transition:border-color .3s ease,box-shadow .3s ease,transform .3s ease}
+.faq-item.open{box-shadow:0 14px 34px rgba(15,23,42,.10)}
+@media (prefers-reduced-motion:reduce){
+.nm-rv{opacity:1!important;transform:none!important;transition:none!important}
+.nm-status::before,.nm-ai-wrap{animation:none!important}
+.bottomNav button,#bottomnav button,.faq-a{transition:none!important}
+}
 </style></head><body>
-<div id="splash"><div class="face">◉‿◉</div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
-<header><button class="ghost burger" data-action="toggleDrawer" aria-label="Menu">☰</button><div class="brandTile">◉‿◉</div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" data-change="setLang"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
-<nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px">◉‿◉</div><div class="drawerFirm" id="drawerName">CounterVault</div><div class="muted" style="margin:0 4px 14px">Powered by NM Enterprises</div><div id="menu"></div></nav>
+<div id="splash"><div class="face"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
+<header><button class="ghost burger" data-action="toggleDrawer" aria-label="Menu">☰</button><div class="brandTile"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" data-change="setLang"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
+<nav id="drawer"><div class="face" style="width:64px;height:64px;font-size:30px"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><div class="drawerFirm" id="drawerName">CounterVault</div><div class="muted" style="margin:0 4px 14px">Powered by NM Enterprises</div><div id="menu"></div></nav>
 <div id="scrim" data-action="closeDrawer"></div><main id="app"></main><nav id="bottomnav"></nav><div id="aiSheet" data-action="aiSheetBackdrop"><div id="aiPanel"></div></div>
 <script nonce="__CSP_NONCE__">setTimeout(function(){var s=document.getElementById('splash');if(s){s.style.opacity=0;setTimeout(function(){s.remove()},400)}},2500)</script>
 <script nonce="__CSP_NONCE__">
@@ -2015,7 +2063,7 @@ function liveCalc(){const tot=parseFloat(($('totalamt')||{}).value)||0,rec=parse
 function qtyBadge(v){return '<span class="qtybadge '+(v<=1?'red':v<=2?'amber':'ok')+'">'+v+(v<=2?' · low':'')+'</span>'}
 function filterStock(q){q=String(q||'').toLowerCase();document.querySelectorAll('.stockrow').forEach(r=>r.style.display=r.dataset.m.toLowerCase().includes(q)?'':'none')}
 async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app');
- if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto">◉‿◉</div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback data-action="initGoogleLogin" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder="Password (new account: at least 12 characters)"><input id=firm placeholder="Firm name (new account)"><label class=muted style="display:block;margin:6px 0"><input type=checkbox id=regConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a> (for new account)</label><button data-action="login">'+t('login')+'</button> <button class=ghost data-action="register">'+t('register')+'</button><p style="text-align:center;margin:12px 0 0"><button class=ghost data-action="forgotPassword">Forgot password?</button></p><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
+ if(!T){app.innerHTML='<div class="card loginCard"><div class=face style="width:80px;height:80px;font-size:38px;margin:auto"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><h2 style="text-align:center;margin:16px 0 4px">'+APP_NAME+'</h2><p class=muted style="text-align:center">Naiyer AI inside · Powered by NM Enterprises</p><div id=googleBtn style="display:flex;justify-content:center;min-height:48px;width:100%"><button class=ghost id=googleFallback data-action="initGoogleLogin" style="width:100%;min-height:48px;border-radius:999px;font-size:16px;font-weight:700">Continue with Google</button></div><p class=muted id=googleMsg style="text-align:center;margin:6px 0 0"></p><p class=muted style="text-align:center;margin:12px 0 4px">or login with email</p><input id=email type=email inputmode=email autocomplete=email autocapitalize=none autocorrect=off spellcheck=false placeholder=Email><input id=pw type="password" autocomplete=current-password placeholder="Password (new account: at least 12 characters)"><input id=firm placeholder="Firm name (new account)"><label class=muted style="display:block;margin:6px 0"><input type=checkbox id=regConsent style="width:auto"> I am 18 or older and I accept the <a href="/terms" target="_blank">Terms &amp; Privacy Policy</a> (for new account)</label><button data-action="login">'+t('login')+'</button> <button class=ghost data-action="register">'+t('register')+'</button><p style="text-align:center;margin:12px 0 0"><button class=ghost data-action="forgotPassword">Forgot password?</button></p><p class=muted>Your data stays in your own account.</p></div>';initGoogleLogin();return}
  try{if(!U)U=(await api('/api/me')).user}catch(e){logout();return}
  if(U&&U.needs_onboarding){app.innerHTML=onboardingHtml({email:U.email,firm_name:U.firm_name,phone:U.phone,address:U.address,gstin:U.gstin},'session');return}
  if(locked){app.innerHTML='<div class=card><h2>🔒 PIN</h2><input id=pin type="password" inputmode=numeric placeholder=PIN><button data-action="unlock">Unlock</button></div>';return}
@@ -2287,6 +2335,130 @@ async function backup(){try{const d=await api('/api/backup');const a=document.cr
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 setTimeout(()=>{const sp=$('splash');if(sp){sp.style.opacity=0;setTimeout(()=>sp.remove(),400)}},900);
 handleGoogleRedirectReturn().then(done=>{if(!done)bootAuth()});
+
+
+/* NM animation pack (2026-12-31) — own code. Defensive: any failure
+   leaves the page exactly as it was. No external library. */
+(function(){try{
+var REDUCED=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+var hasIO='IntersectionObserver' in window;
+/* ---------- scroll reveal ---------- */
+var revealIO=hasIO?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('nm-in');revealIO.unobserve(e.target);}});},{threshold:.12,rootMargin:'0px 0px -4% 0px'}):null;
+function scanReveal(root){
+ if(REDUCED||!revealIO)return;
+ var els=root.querySelectorAll('section .card,section .faq-item,.legal-card,.plan-card,.price-card,.feature-card,.stat-card,.kpi,.tile,main .card');
+ var n=0;
+ els.forEach(function(el){
+  if(el.dataset.nmRv||el.closest('#loader,.bottomNav,#bottomnav,header,nav'))return;
+  var r=el.getBoundingClientRect();
+  if(r.top<innerHeight*0.92){el.dataset.nmRv='1';return;} /* already visible: no flash */
+  el.dataset.nmRv='1';el.classList.add('nm-rv');
+  el.style.transitionDelay=Math.min(n++%4,3)*70+'ms';
+  revealIO.observe(el);
+ });
+}
+/* ---------- animated numbers ---------- */
+function fmtIN(v,dec){return v.toLocaleString('en-IN',{minimumFractionDigits:dec,maximumFractionDigits:dec});}
+function countUp(el){
+ var raw=(el.dataset.count||el.textContent||'').trim();
+ var m=raw.match(/^([^\d\-]*)(-?[\d,]+(?:\.\d+)?)([^\d]*)$/);
+ if(!m)return;
+ var target=parseFloat(m[2].replace(/,/g,''));
+ if(!isFinite(target)||target===0)return;
+ var dec=(m[2].split('.')[1]||'').length;
+ var finalText=el.textContent;
+ if(REDUCED)return;
+ el.classList.add('nm-num','nm-counting');
+ var t0=null,DUR=900;
+ function step(ts){
+  if(!t0)t0=ts;
+  var p=Math.min((ts-t0)/DUR,1),e=1-Math.pow(1-p,3);
+  el.textContent=m[1]+fmtIN(target*e,dec)+m[3];
+  if(p<1)requestAnimationFrame(step);
+  else{el.textContent=finalText;el.classList.remove('nm-counting');}
+ }
+ requestAnimationFrame(step);
+}
+var numIO=hasIO?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){numIO.unobserve(e.target);countUp(e.target);}});},{threshold:.4}):null;
+function scanNumbers(root){
+ var els=root.querySelectorAll('[data-count],.stat b,.stat strong,.kpi b,.kpi strong,.stat-num,.big-num,.num,.price-amt,.amt,.count-num');
+ els.forEach(function(el){
+  if(el.dataset.nmNum||el.children.length)return;
+  var t=(el.textContent||'').trim();
+  if(!/^-?[\d,]+(\.\d+)?$/.test(t.replace(/^[₹$]/,'').replace(/[%+a-zA-Z ]+$/,'')))return;
+  el.dataset.nmNum='1';
+  if(numIO)numIO.observe(el);else countUp(el);
+ });
+}
+/* ---------- status pill ---------- */
+function scanStatus(root){
+ root.querySelectorAll('.badge,.pill,.status,.chip,.tag,.plan-badge').forEach(function(el){
+  if(el.dataset.nmSt)return;el.dataset.nmSt='1';
+  var t=(el.textContent||'').trim();
+  if(t&&t.length<=26&&!/^[\d₹.,%+\-\s]+$/.test(t))el.classList.add('nm-status');
+ });
+}
+/* ---------- AI input ---------- */
+function scanAI(root){
+ root.querySelectorAll('#vaultInput,#chatInput,#ncInput,input[placeholder*="Naiyer"],input[placeholder*="Ask"]').forEach(function(inp){
+  if(inp.dataset.nmAi)return;inp.dataset.nmAi='1';
+  inp.classList.add('nm-ai-input');
+  var wrap=inp.parentElement;
+  if(wrap&&!wrap.classList.contains('nm-ai-wrap')){
+   wrap.classList.add('nm-ai-wrap');
+   inp.addEventListener('input',function(){wrap.classList.toggle('nm-has-text',!!inp.value.trim());});
+   var form=inp.closest('form');
+   var think=function(){wrap.classList.add('nm-thinking');setTimeout(function(){wrap.classList.remove('nm-thinking');wrap.classList.remove('nm-has-text');},1600);};
+   if(form)form.addEventListener('submit',think);
+   inp.addEventListener('keydown',function(e){if(e.key==='Enter')think();});
+  }
+ });
+}
+/* ---------- glass dock magnification (hover devices) ---------- */
+function scanDock(root){
+ if(REDUCED||!(window.matchMedia&&matchMedia('(hover:hover)').matches))return;
+ root.querySelectorAll('.bottomNav,#bottomnav').forEach(function(dock){
+  if(dock.dataset.nmDock)return;dock.dataset.nmDock='1';
+  var items=dock.querySelectorAll('button,a');
+  dock.addEventListener('pointermove',function(e){
+   items.forEach(function(it){
+    var r=it.getBoundingClientRect(),c=r.left+r.width/2;
+    var d=Math.abs(e.clientX-c),s=Math.max(1,1.28-d/220);
+    it.style.transform='scale('+s.toFixed(3)+') translateY('+(-(s-1)*14).toFixed(1)+'px)';
+   });
+  });
+  dock.addEventListener('pointerleave',function(){items.forEach(function(it){it.style.transform='';});});
+ });
+}
+/* ---------- accordion (details) smooth height ---------- */
+function scanAccordion(root){
+ root.querySelectorAll('details').forEach(function(d){
+  if(d.dataset.nmAcc)return;d.dataset.nmAcc='1';d.classList.add('nm-acc');
+  var sum=d.querySelector('summary');if(!sum||REDUCED)return;
+  sum.addEventListener('click',function(e){
+   var body=sum.nextElementSibling;if(!body)return;
+   e.preventDefault();
+   if(d.open){
+    var h=body.offsetHeight;
+    body.animate([{height:h+'px',opacity:1},{height:'0px',opacity:0}],{duration:320,easing:'cubic-bezier(.22,1,.36,1)'}).onfinish=function(){d.open=false;};
+   }else{
+    d.open=true;
+    var h2=body.offsetHeight;
+    body.animate([{height:'0px',opacity:0},{height:h2+'px',opacity:1}],{duration:380,easing:'cubic-bezier(.22,1,.36,1)'});
+   }
+  });
+ });
+}
+function scan(root){scanReveal(root);scanNumbers(root);scanStatus(root);scanAI(root);scanDock(root);scanAccordion(root);}
+function boot(){scan(document);
+ /* apps re-render screens: rescan new nodes, debounced */
+ var pending=false;
+ new MutationObserver(function(){if(pending)return;pending=true;setTimeout(function(){pending=false;scan(document);},250);})
+  .observe(document.body,{childList:true,subtree:true});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+}catch(err){/* animation pack must never break the app */}})();
+
 </script></body></html>`;
 const ADMIN=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Naiyer AI — NM Admin</title><style nonce="__CSP_NONCE__">
 *{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#f8fafc;color:#0f172a}header{background:#fff;border-bottom:1px solid #e2e8f0;padding:14px 18px;position:sticky;top:0}main{max-width:1000px;margin:auto;padding:16px}
@@ -2329,7 +2501,8 @@ bootAdmin();
 `;
 const TERMS=`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Naiyer AI — Terms & Privacy</title><body style="font-family:system-ui;max-width:760px;margin:auto;padding:20px"><h1>Terms & Privacy</h1><p>Naiyer AI by NM Enterprises helps retailers record stock, bills, GST and dues. You are responsible for entries and GST filing with your CA. Data is stored in your account database and used only to provide the service. Plans: Free forever (bill, stock, dues), Basic ₹299/month or ₹2,999/year (one-tap WhatsApp reminders, low-stock alerts), Pro ₹599/month or ₹5,999/year (full Naiyer AI chat, profit and CA/GST report, automatic WhatsApp from the NM number up to 500 messages/month — setup by the NM team, not live yet), Premium ₹999/month or ₹9,999/year (automatic WhatsApp on your own number, fair-use, setup by the NM team, priority support). Yearly means 2 months free. Paid plans start after a verified online payment (Razorpay) or after manual UPI payment is verified and approved by NM Enterprises; Free keeps working until then, and if a plan is not activated the payment is refunded and confirmed in writing. When a paid plan expires the account returns to Free and your data stays safe. WhatsApp buttons open WhatsApp with a ready message; sending is done by you. Automatic WhatsApp is not promised without official setup. Bill photos are stored in your account. Only a person who is 18 or older may create an account. If you enter personal data of a customer who is under 18, you must first take verifiable parent/guardian consent as required under India's DPDP Act, 2023, and must not use that data for tracking, profiling or targeted advertising to the child. You may ask for access, correction, export or deletion of your data, and withdraw consent, by emailing contact@nmenterprisesindia.com; grievance: NM Enterprises, Plot 8 Peer Nagar Neelpur, Rajpura 140401, Punjab — reply within 7 working days. CounterVault uses no session-replay or analytics tracking and loads no Google Fonts or font CDN (system fonts only). Google sign-in and Razorpay checkout, when used, are provided by those companies, who receive the technical data needed for that step (such as IP address). The Free plan shows NM Enterprises' own promotions; third-party ads (for example Google AdSense) are not loaded unless NM Enterprises enables them, in which case this policy will be updated first and the ad provider may receive IP/device data and use cookies. We send only transactional email (login codes, payment/support); any future marketing email will be opt-in only, identify NM Enterprises with our postal address, and include a working unsubscribe link honoured within 10 business days. Contact: contact@nmenterprisesindia.com</p>`;
 export default{async fetch(req,env){try{const url=new URL(req.url);
- if(url.pathname.startsWith('/api/'))return await api(req,env,url);
+ if(url.pathname.startsWith('/api/')){const res=await api(req,env,url);const renew=__renewCookie.get(req);
+  if(renew&&!res.headers.get('set-cookie')){const h=new Headers(res.headers);h.set('Set-Cookie',renew);return new Response(res.body,{status:res.status,headers:h})}return res}
  // F05 stage2 (2026-12-30): script 'unsafe-inline' band. Har response ka
  // apna nonce; PAGE/ADMIN ke <script>/<style> par wahi nonce lagta hai
  // (__CSP_NONCE__ placeholder). Inline on*= handler sab data-action +
@@ -2347,8 +2520,8 @@ export default{async fetch(req,env){try{const url=new URL(req.url);
   return new Response(body,{headers:{'Content-Type':type,'Cache-Control':type.startsWith('text/html')?'no-cache':'public,max-age=300',ETag:et,...secHeaders}})};
  if(url.pathname==='/admin')return stat(ADMIN,'text/html; charset=utf-8');
  if(url.pathname==='/terms')return stat(TERMS,'text/html; charset=utf-8');
- if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'CounterVault',short_name:'CounterVault',start_url:'/',display:'standalone',background_color:'#f4f6f1',theme_color:'#0e7c72',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json',...secHeaders}});
- if(url.pathname==='/icon.svg')return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="#0e7c72"/><circle cx="35" cy="42" r="6" fill="#fff"/><circle cx="65" cy="42" r="6" fill="#fff"/><path d="M30 65 Q50 82 70 65" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>',{headers:{'Content-Type':'image/svg+xml',...secHeaders}});
+ if(url.pathname==='/manifest.webmanifest')return new Response(JSON.stringify({name:'CounterVault',short_name:'CounterVault',start_url:'/',display:'standalone',background_color:'#0B1B33',theme_color:'#0B1B33',icons:[{src:'/icon.svg',sizes:'any',type:'image/svg+xml'}]}),{headers:{'Content-Type':'application/manifest+json',...secHeaders}});
+ if(url.pathname==='/icon.svg')return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240"><defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12294D"/><stop offset="1" stop-color="#060F20"/></linearGradient><linearGradient id="a4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC24D"/><stop offset="1" stop-color="#E08A00"/></linearGradient></defs><rect x="8" y="8" width="224" height="224" rx="52" fill="url(#g4)"/><path d="M64 34 h86 l28 28 v144 l-14-10-14 10-14-10-14 10-14-10-14 10-14-10-16 10 Z" fill="#FFF6E5"/><path d="M150 34 v28 h28 Z" fill="#F6A821"/><g stroke="#0B1B33" stroke-opacity=".75" stroke-width="8" stroke-linecap="round"><line x1="84" y1="86" x2="150" y2="86"/><line x1="84" y1="112" x2="158" y2="112"/><line x1="84" y1="138" x2="126" y2="138"/></g><circle cx="162" cy="168" r="38" fill="#0B1B33" stroke="url(#a4)" stroke-width="7"/><g stroke="#F6A821" stroke-width="7" stroke-linecap="round"><line x1="162" y1="168" x2="162" y2="144"/><line x1="162" y1="168" x2="183" y2="180"/><line x1="162" y1="168" x2="141" y2="180"/></g><circle cx="162" cy="168" r="8" fill="#FFF6E5"/></svg>',{headers:{'Content-Type':'image/svg+xml',...secHeaders}});
  if(url.pathname==='/sw.js')return new Response("const C='countervault-v6';self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.add('/')));self.skipWaiting()});self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim()))});self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==location.origin||u.pathname.startsWith('/api/')||u.pathname==='/admin')return;e.respondWith(fetch(e.request).then(n=>{if(n.ok){const cl=n.clone();caches.open(C).then(c=>c.put(e.request,cl))}return n}).catch(()=>caches.match(e.request)))})",{headers:{'Content-Type':'application/javascript','Cache-Control':'no-cache',...secHeaders}});
  if(url.pathname==='/'||url.pathname==='/index.html')return stat(PAGE,'text/html; charset=utf-8');
  return new Response('Not found',{status:404,headers:{'Content-Type':'text/plain; charset=utf-8',...secHeaders}});
