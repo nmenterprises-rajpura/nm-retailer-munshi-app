@@ -1644,6 +1644,101 @@ details.nm-acc summary .plus,details.nm-acc summary::after{transition:transform 
 .nm-status::before,.nm-ai-wrap{animation:none!important}
 .bottomNav button,#bottomnav button,.faq-a{transition:none!important}
 }
+
+/* NM premium animation pack v2 (2026-12-31) — own code, no library/copy.
+   Card stack, bouncy accordion, share sheet, search modal, glow border,
+   marquee, pricing, proof cards, hero text reveal + spotlight/tilt/shine.
+   Transform/opacity only; hover effects desktop-only; reduced-motion off. */
+:root{--nm-spring:cubic-bezier(.34,1.56,.64,1);--nm-bounce:cubic-bezier(.34,1.8,.64,1);--nm-ease:cubic-bezier(.22,1,.36,1)}
+@property --nm-ang{syntax:'<angle>';initial-value:0deg;inherits:false}
+/* --- hero text reveal (line mask, no DOM split: i18n safe) --- */
+h1>span,.greet,.pageTitle,.authHero h1,.authHero h2{display:inline-block;animation:nmHeroIn .9s var(--nm-ease) both}
+h1>span:nth-of-type(2){animation-delay:.14s}
+@keyframes nmHeroIn{from{opacity:0;transform:translateY(26px);clip-path:inset(0 0 100% 0)}to{opacity:1;transform:none;clip-path:inset(0 0 -12% 0)}}
+.lead,.hero-cta,.chooser{animation:nmFadeUp .8s var(--nm-ease) .25s both}
+.hero-cta{animation-delay:.38s}.chooser{animation-delay:.5s}
+/* --- card stack: staggered fan-in, hover fan-out (JS adds .nm-stack) --- */
+.nm-stack>*{transition:transform .75s var(--nm-spring),opacity .6s ease,box-shadow .45s ease}
+.nm-stack:not(.nm-in)>*{opacity:0;transform:translateY(34px) rotate(var(--nm-rot,0deg)) scale(.96)}
+@media(hover:hover){.nm-stack.nm-in>*:hover{transform:translateY(-7px) rotate(0deg) scale(1.02);box-shadow:0 26px 50px rgba(15,23,42,.18);z-index:2;position:relative}}
+/* --- glow border: rotating conic ring on featured cards only --- */
+.nm-glow{position:relative;isolation:isolate}
+.nm-glow::before{content:"";position:absolute;inset:-2px;border-radius:inherit;padding:2px;z-index:-1;
+ background:conic-gradient(from var(--nm-ang),#f59e0b,#10b981,#0ea5e9,#7c5cff,#f59e0b);
+ -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+ animation:nmGlowSpin 5s linear infinite;opacity:.95}
+.nm-glow::after{content:"";position:absolute;inset:-2px;border-radius:inherit;z-index:-2;box-shadow:0 12px 44px rgba(245,158,11,.28);animation:nmGlowPulse 3.2s ease-in-out infinite}
+@keyframes nmGlowSpin{to{--nm-ang:360deg}}
+@keyframes nmGlowPulse{0%,100%{opacity:.45}50%{opacity:1}}
+/* --- bouncy accordion --- */
+details.nm-acc[open]>*:not(summary){animation:nmBounceIn .55s var(--nm-bounce) both;transform-origin:top}
+@keyframes nmBounceIn{0%{opacity:0;transform:translateY(-8px) scaleY(.96)}60%{opacity:1;transform:translateY(3px) scaleY(1.01)}100%{opacity:1;transform:none}}
+.faq-item .plus,details.nm-acc summary .plus{transition:transform .55s var(--nm-bounce)!important}
+.faq-item.open .plus{transform:rotate(45deg) scale(1.18)}
+.faq-item.open{transform:scale(1.008)}
+/* --- share sheet / modal / drawer spring (JS adds .nm-pop on open) --- */
+.nm-pop{animation:nmSheetIn .5s var(--nm-spring) both!important}
+@keyframes nmSheetIn{from{opacity:0;transform:translateY(46px) scale(.97)}to{opacity:1;transform:none}}
+.nm-scrim-in{animation:nmScrimIn .35s ease both}
+@keyframes nmScrimIn{from{opacity:0}to{opacity:1}}
+.drawer,#drawer{transition:transform .55s var(--nm-spring)!important}
+.nm-share-sheet{position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:rgba(255,255,255,.92);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6);border:1px solid rgba(255,255,255,.7);border-radius:24px;box-shadow:0 30px 70px rgba(15,23,42,.35);padding:18px;animation:nmSheetIn .5s var(--nm-spring) both;color:#0f172a}
+.nm-share-sheet h4{margin:0 0 12px;font-size:16px}
+.nm-share-sheet .nm-share-row{display:flex;gap:10px;flex-wrap:wrap}
+.nm-share-sheet button{flex:1;min-width:96px;padding:13px 10px;border-radius:16px;border:1px solid rgba(15,23,42,.12);background:#fff;font-weight:700;cursor:pointer;transition:transform .3s var(--nm-spring)}
+.nm-share-sheet button:active{transform:scale(.94)}
+.nm-share-back{position:fixed;inset:0;z-index:9998;background:rgba(15,23,42,.42);backdrop-filter:blur(3px);animation:nmScrimIn .3s ease both}
+/* --- search modal feel: expand + glow + staggered results --- */
+input.nm-search{transition:transform .45s var(--nm-spring),box-shadow .35s ease,border-color .3s ease}
+input.nm-search:focus{transform:scale(1.02);box-shadow:0 16px 42px rgba(15,23,42,.20),0 0 0 4px rgba(245,158,11,.25)!important;border-color:#f59e0b!important;outline:none}
+.nm-result-in{animation:nmResultIn .45s var(--nm-spring) both}
+@keyframes nmResultIn{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:none}}
+/* --- marquee: fade edges, pause on hover/touch --- */
+.marquee{-webkit-mask:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent);mask:linear-gradient(90deg,transparent,#000 7%,#000 93%,transparent)}
+.marquee:hover .marquee-track,.marquee:active .marquee-track{animation-play-state:paused}
+/* --- pricing: tilt-ready, hot lift, checkmark stagger, tab flip --- */
+.price-card,.pkg-card{transform-style:preserve-3d;will-change:auto}
+.price-card.hot,.price-card.hot2{box-shadow:0 24px 54px rgba(15,23,42,.14)}
+@media(hover:hover){.price-card:hover{transform:translateY(-10px) scale(1.015)}}
+.price-card ul li,.pkg-card ul li{transition:transform .4s var(--nm-spring),opacity .4s ease}
+.nm-in .price-card ul li,.price-card.nm-in ul li{animation:nmResultIn .5s var(--nm-spring) both}
+.price-card ul li:nth-child(2){animation-delay:.06s}.price-card ul li:nth-child(3){animation-delay:.12s}
+.price-card ul li:nth-child(4){animation-delay:.18s}.price-card ul li:nth-child(5){animation-delay:.24s}
+.price-card ul li:nth-child(6){animation-delay:.3s}.price-card ul li:nth-child(7){animation-delay:.36s}
+.ptab{transition:transform .4s var(--nm-spring),background-color .3s ease,color .3s ease}
+.ptab:active{transform:scale(.93)}
+.price-panel.nm-flip{animation:nmFlipIn .55s var(--nm-ease) both;transform-origin:top}
+@keyframes nmFlipIn{from{opacity:0;transform:perspective(900px) rotateX(7deg) translateY(14px)}to{opacity:1;transform:none}}
+/* --- proof/testimonial-style cards (real work cards, no fake quotes) --- */
+.work-card,.diff-note,.demo-note{transition:transform .55s var(--nm-spring),box-shadow .45s ease}
+@media(hover:hover){.work-card:hover{transform:translateY(-8px) rotate(-.6deg);box-shadow:0 28px 56px rgba(15,23,42,.16)}}
+.diff-note,.demo-note{border-left:4px solid #f59e0b}
+/* --- spotlight hover + button shine + magnetic-ready (desktop) --- */
+.nm-spot{position:relative;overflow:hidden}
+.nm-spot::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .4s ease;
+ background:radial-gradient(340px circle at var(--nm-mx,50%) var(--nm-my,50%),rgba(245,158,11,.16),transparent 65%)}
+@media(hover:hover){.nm-spot:hover::after{opacity:1}}
+.btn-main,.btn-teal,.btn-white,.bigAction,.actAi{position:relative;overflow:hidden}
+.btn-main::after,.btn-teal::after,.bigAction::after{content:"";position:absolute;top:0;bottom:0;width:55%;left:-70%;pointer-events:none;
+ background:linear-gradient(100deg,transparent,rgba(255,255,255,.5),transparent);transform:skewX(-18deg);transition:left .65s ease}
+@media(hover:hover){.btn-main:hover::after,.btn-teal:hover::after,.bigAction:hover::after{left:120%}}
+/* --- screen/page transition, list stagger, chart grow, toast --- */
+.page.active,.panel.show{animation:nmPageIn .5s var(--nm-ease) both}
+@keyframes nmPageIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.chart .bar,.chart i{transform-origin:bottom;animation:nmBarGrow .9s var(--nm-spring) both}
+@keyframes nmBarGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+.float-card{animation:floaty 5.5s ease-in-out infinite}
+.nc-orb{animation:nmOrbPulse 2.6s ease-in-out infinite}
+@keyframes nmOrbPulse{0%,100%{transform:scale(1);box-shadow:0 0 0 0 rgba(16,185,129,.4)}50%{transform:scale(1.08);box-shadow:0 0 0 12px rgba(16,185,129,0)}}
+.chip,.choice{transition:transform .35s var(--nm-spring),background-color .3s ease}
+.chip:active,.choice:active{transform:scale(.92)}
+input,select,textarea{transition:border-color .25s ease,box-shadow .3s ease,transform .35s var(--nm-spring)}
+@media(prefers-reduced-motion:reduce){
+ .nm-stack:not(.nm-in)>*{opacity:1!important;transform:none!important}
+ .nm-glow::before,.nm-glow::after,.nm-pop,.nm-share-sheet,.nm-result-in,.price-panel.nm-flip,.page.active,.panel.show,.chart .bar,.float-card,.nc-orb,h1>span,.greet,.pageTitle,.lead,.hero-cta,.chooser{animation:none!important}
+ .marquee-track{animation:none!important}
+ input.nm-search:focus{transform:none}
+}
 </style></head><body>
 <div id="splash"><div class="face"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
 <header><button class="ghost burger" data-action="toggleDrawer" aria-label="Menu">☰</button><div class="brandTile"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" data-change="setLang"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
@@ -2459,6 +2554,147 @@ function boot(){scan(document);
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
 }catch(err){/* animation pack must never break the app */}})();
 
+
+/* NM premium animation pack v2 (2026-12-31) — own code. Defensive. */
+(function(){try{
+var REDUCED=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+var HOVER=window.matchMedia&&matchMedia('(hover:hover)').matches;
+var hasIO='IntersectionObserver' in window;
+/* ---------- card stack ---------- */
+var stackIO=hasIO?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('nm-in');stackIO.unobserve(e.target);}});},{threshold:.08}):null;
+function scanStack(root){
+ root.querySelectorAll('.statGrid,.stat3,.cards,.steps,.price-cards,.cat-grid,.year-grid,.grid,.quick').forEach(function(g){
+  if(g.dataset.nmStack||g.children.length<2||g.children.length>16)return;
+  g.dataset.nmStack='1';g.classList.add('nm-stack');
+  Array.prototype.forEach.call(g.children,function(c,i){
+   c.style.setProperty('--nm-rot',((i%3)-1)*1.6+'deg');
+   c.style.transitionDelay=Math.min(i,7)*80+'ms';
+   setTimeout(function(){c.style.transitionDelay='';},1600);
+  });
+  var r=g.getBoundingClientRect();
+  if(REDUCED||!stackIO||r.top<innerHeight*0.95)g.classList.add('nm-in');else stackIO.observe(g);
+ });
+}
+/* ---------- glow border (featured only, capped) ---------- */
+function scanGlow(root){
+ var els=root.querySelectorAll('.price-card.hot,.price-card.hot2,.collectCard,.bigAction,.naiyer-card,.free-card');
+ var n=0;els.forEach(function(el){if(el.dataset.nmGlow||n>=8)return;el.dataset.nmGlow='1';el.classList.add('nm-glow');if(!window.__nmGlowRule){window.__nmGlowRule=1;try{for(var i=0;i<document.styleSheets.length;i++){try{document.styleSheets[i].insertRule('.nm-glow::before{-webkit-mask-composite:xor;mask-composite:exclude}',document.styleSheets[i].cssRules.length);break;}catch(e){}}}catch(e){}}n++;});
+}
+/* ---------- search modal feel + Ctrl/Cmd+K ---------- */
+function scanSearch(root){
+ root.querySelectorAll('input[type="search"],input[placeholder*="Search"],input[placeholder*="search"]').forEach(function(inp){
+  if(inp.dataset.nmSearch)return;inp.dataset.nmSearch='1';inp.classList.add('nm-search');
+  inp.setAttribute('autocomplete','off');
+  var t=null;
+  inp.addEventListener('input',function(){
+   clearTimeout(t);t=setTimeout(function(){
+    var scope=inp.closest('section,main,.page,body');if(!scope)return;
+    var items=scope.querySelectorAll('.memberCard,.stockrow,.row,.card');
+    var n=0;items.forEach(function(it){
+     if(it.offsetParent===null||n>=14)return;
+     it.classList.remove('nm-result-in');void it.offsetWidth;
+     it.style.animationDelay=(n++*35)+'ms';it.classList.add('nm-result-in');
+    });
+   },160);
+  });
+  inp.addEventListener('keydown',function(e){if(e.key==='Escape')inp.blur();});
+ });
+}
+document.addEventListener('keydown',function(e){
+ if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='k'){
+  var inp=document.querySelector('input.nm-search');
+  if(inp){e.preventDefault();inp.focus();inp.select();}
+ }
+});
+/* ---------- share sheet (only explicit share buttons; WhatsApp flow untouched) ---------- */
+function openShareSheet(title,url){
+ if(document.querySelector('.nm-share-sheet'))return;
+ var back=document.createElement('div');back.className='nm-share-back';
+ var sheet=document.createElement('div');sheet.className='nm-share-sheet';
+ sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','Share');
+ var h=document.createElement('h4');h.textContent='Share';sheet.appendChild(h);
+ var row=document.createElement('div');row.className='nm-share-row';
+ function close(){back.remove();sheet.remove();}
+ function btn(label,fn){var b=document.createElement('button');b.type='button';b.textContent=label;
+  b.addEventListener('click',function(){fn();});row.appendChild(b);return b;}
+ btn('Copy link',function(){
+  var done=function(){h.textContent='Link copied ✓';setTimeout(close,700);};
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).then(done,function(){h.textContent=url;});
+  else h.textContent=url;
+ });
+ btn('WhatsApp',function(){window.open('https://wa'+'.me/?text='+encodeURIComponent(title+' '+url),'_blank','noopener');close();});
+ if(navigator.share)btn('More…',function(){navigator.share({title:title,url:url}).catch(function(){});close();});
+ btn('Close',close);
+ sheet.appendChild(row);document.body.appendChild(back);document.body.appendChild(sheet);
+ back.addEventListener('click',close);
+}
+function scanShare(root){
+ root.querySelectorAll('[data-nm-share],button,a').forEach(function(el){
+  if(el.dataset.nmShareBtn)return;
+  var t=(el.textContent||'').trim();
+  if(!el.hasAttribute('data-nm-share')&&!/^share\b/i.test(t))return;
+  if(el.closest('.nm-share-sheet'))return;
+  el.dataset.nmShareBtn='1';
+  el.addEventListener('click',function(e){
+   e.preventDefault();
+   openShareSheet(document.title,el.getAttribute('data-nm-share')||location.href);
+  });
+ });
+}
+/* ---------- modal/sheet/drawer spring on open ---------- */
+function scanSheets(root){
+ root.querySelectorAll('.modal,.sheet,#aiSheet,#memberModal').forEach(function(m){
+  if(m.dataset.nmSheet)return;m.dataset.nmSheet='1';
+  var was=m.offsetParent!==null;
+  new MutationObserver(function(){
+   var now=m.offsetParent!==null||m.classList.contains('open')||m.classList.contains('show');
+   if(now&&!was){m.classList.remove('nm-pop');void m.offsetWidth;m.classList.add('nm-pop');}
+   was=now;
+  }).observe(m,{attributes:true,attributeFilter:['class','style']});
+ });
+}
+/* ---------- spotlight + tilt (desktop hover only, rAF-throttled) ---------- */
+function scanSpot(root){
+ if(REDUCED||!HOVER)return;
+ root.querySelectorAll('.work-card,.price-card,.pkg-card,.collectCard,.card').forEach(function(c){
+  if(c.dataset.nmSpot)return;c.dataset.nmSpot='1';c.classList.add('nm-spot');
+  var raf=0;
+  c.addEventListener('pointermove',function(e){
+   if(raf)return;raf=requestAnimationFrame(function(){raf=0;
+    var r=c.getBoundingClientRect();
+    c.style.setProperty('--nm-mx',((e.clientX-r.left)/r.width*100)+'%');
+    c.style.setProperty('--nm-my',((e.clientY-r.top)/r.height*100)+'%');
+    if(c.classList.contains('price-card')||c.classList.contains('work-card')){
+     var rx=((e.clientY-r.top)/r.height-.5)*-5,ry=((e.clientX-r.left)/r.width-.5)*6;
+     c.style.transform='perspective(900px) rotateX('+rx.toFixed(2)+'deg) rotateY('+ry.toFixed(2)+'deg) translateY(-8px)';
+    }
+   });
+  });
+  c.addEventListener('pointerleave',function(){c.style.transform='';});
+ });
+}
+/* ---------- pricing tab flip ---------- */
+function scanPricing(root){
+ root.querySelectorAll('.ptab').forEach(function(tab){
+  if(tab.dataset.nmPtab)return;tab.dataset.nmPtab='1';
+  tab.addEventListener('click',function(){
+   setTimeout(function(){
+    document.querySelectorAll('.price-panel').forEach(function(p){
+     if(p.offsetParent===null)return;
+     p.classList.remove('nm-flip');void p.offsetWidth;p.classList.add('nm-flip');
+    });
+   },30);
+  });
+ });
+}
+function scan2(root){scanStack(root);scanGlow(root);scanSearch(root);scanShare(root);scanSheets(root);scanSpot(root);scanPricing(root);}
+function boot2(){scan2(document);
+ var pending=false;
+ new MutationObserver(function(){if(pending)return;pending=true;setTimeout(function(){pending=false;scan2(document);},300);})
+  .observe(document.body,{childList:true,subtree:true});
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot2);else boot2();
+}catch(err){/* premium pack must never break the app */}})();
 </script></body></html>`;
 const ADMIN=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Naiyer AI — NM Admin</title><style nonce="__CSP_NONCE__">
 *{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#f8fafc;color:#0f172a}header{background:#fff;border-bottom:1px solid #e2e8f0;padding:14px 18px;position:sticky;top:0}main{max-width:1000px;margin:auto;padding:16px}
