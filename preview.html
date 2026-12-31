@@ -411,6 +411,17 @@ h1>span:nth-of-type(2){animation-delay:.18s!important}
 .bottomNav button.active,#bottomnav button.active,.bottomNav .active,#bottomnav .active{background:linear-gradient(135deg,#f59e0b,#ff7847)!important;color:#fff!important;border-radius:18px!important;box-shadow:0 10px 26px rgba(245,158,11,.55)!important;animation:nmV3Active 1.6s ease-in-out infinite!important}
 @keyframes nmV3Active{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.1) translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){#loader,#splash,#loader .mark,#splash .face,h1>span,.authHero h1,.stat,.stat b,.bottomNav,#bottomnav,.bottomNav button,#bottomnav button{animation:none!important}}
+
+/* NM gesture pack v4 — swipe nav, dock slide, cursor, aurora */
+main{touch-action:pan-y}
+.bottomNav,#bottomnav{touch-action:none}
+.bottomNav button,#bottomnav button{transition:transform .18s cubic-bezier(.34,1.56,.64,1)!important;will-change:transform}
+#drawer,#sidebar{will-change:transform}
+.nm-cursor{position:fixed;left:0;top:0;width:34px;height:34px;border-radius:50%;pointer-events:none;z-index:9999;background:radial-gradient(circle,rgba(245,158,11,.5),rgba(124,92,255,.28) 55%,transparent 72%);mix-blend-mode:multiply;transition:opacity .25s}
+@media(pointer:coarse){.nm-cursor{display:none}}
+body::before{content:"";position:fixed;inset:-25%;z-index:-1;pointer-events:none;background:radial-gradient(38% 32% at 18% 12%,rgba(14,124,114,.20),transparent 70%),radial-gradient(34% 30% at 85% 18%,rgba(124,92,255,.18),transparent 70%),radial-gradient(36% 34% at 55% 92%,rgba(245,158,11,.16),transparent 70%);animation:nmAurora 16s ease-in-out infinite alternate}
+@keyframes nmAurora{from{transform:translate(-2%,-1%) rotate(0deg) scale(1)}to{transform:translate(2%,2%) rotate(4deg) scale(1.08)}}
+@media(prefers-reduced-motion:reduce){body::before{animation:none}.nm-cursor{display:none}}
 </style></head><body>
 <div id="splash"><div class="face"><span style="display:block;width:100%;height:100%"><svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240"><defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12294D"/><stop offset="1" stop-color="#060F20"/></linearGradient><linearGradient id="a4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC24D"/><stop offset="1" stop-color="#E08A00"/></linearGradient></defs><rect x="8" y="8" width="224" height="224" rx="52" fill="url(#g4)"/><path d="M64 34 h86 l28 28 v144 l-14-10-14 10-14-10-14 10-14-10-14 10-14-10-16 10 Z" fill="#FFF6E5"/><path d="M150 34 v28 h28 Z" fill="#F6A821"/><g stroke="#0B1B33" stroke-opacity=".75" stroke-width="8" stroke-linecap="round"><line x1="84" y1="86" x2="150" y2="86"/><line x1="84" y1="112" x2="158" y2="112"/><line x1="84" y1="138" x2="126" y2="138"/></g><circle cx="162" cy="168" r="38" fill="#0B1B33" stroke="url(#a4)" stroke-width="7"/><g stroke="#F6A821" stroke-width="7" stroke-linecap="round"><line x1="162" y1="168" x2="162" y2="144"/><line x1="162" y1="168" x2="183" y2="180"/><line x1="162" y1="168" x2="141" y2="180"/></g><circle cx="162" cy="168" r="8" fill="#FFF6E5"/></svg></span></div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
 <header><button class="ghost burger" data-action="toggleDrawer" aria-label="Menu">☰</button><div class="brandTile"><span style="display:block;width:100%;height:100%"><svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240"><defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12294D"/><stop offset="1" stop-color="#060F20"/></linearGradient><linearGradient id="a4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFC24D"/><stop offset="1" stop-color="#E08A00"/></linearGradient></defs><rect x="8" y="8" width="224" height="224" rx="52" fill="url(#g4)"/><path d="M64 34 h86 l28 28 v144 l-14-10-14 10-14-10-14 10-14-10-14 10-14-10-16 10 Z" fill="#FFF6E5"/><path d="M150 34 v28 h28 Z" fill="#F6A821"/><g stroke="#0B1B33" stroke-opacity=".75" stroke-width="8" stroke-linecap="round"><line x1="84" y1="86" x2="150" y2="86"/><line x1="84" y1="112" x2="158" y2="112"/><line x1="84" y1="138" x2="126" y2="138"/></g><circle cx="162" cy="168" r="38" fill="#0B1B33" stroke="url(#a4)" stroke-width="7"/><g stroke="#F6A821" stroke-width="7" stroke-linecap="round"><line x1="162" y1="168" x2="162" y2="144"/><line x1="162" y1="168" x2="183" y2="180"/><line x1="162" y1="168" x2="141" y2="180"/></g><circle cx="162" cy="168" r="8" fill="#FFF6E5"/></svg></span></div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" data-change="setLang"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
@@ -1261,4 +1272,149 @@ function boot2(){scan2(document);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot2);else boot2();
 }catch(err){/* premium pack must never break the app */}})();
+
+/* NM gesture pack v4 (2026-12-31) — Instagram-style swipe navigation.
+   Edge-swipe drawer, screen swipe between dock tabs, dock finger-slide,
+   cursor glow (desktop). Own code, no library. */
+(function(){
+'use strict';
+if(window.__nmGesture)return;window.__nmGesture=1;
+var RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function $(s,r){return (r||document).querySelector(s)}
+function drawerEl(){return $('#drawer')||$('#sidebar')}
+function scrimEl(){return $('#scrim')||$('#overlay')}
+function isOpen(){var d=drawerEl();return !!(d&&(d.classList.contains('open')||document.body.classList.contains('menu-open')))}
+function setOpen(o){var d=drawerEl(),s=scrimEl();if(!d)return;
+ if(d.id==='sidebar'){document.body.classList.toggle('menu-open',o);if(s)s.classList.toggle('show',o);}
+ else{d.classList.toggle('open',o);if(s){s.classList.toggle('open',o);s.classList.toggle('show',o);}
+  if(d.id==='drawer'&&s&&s.id==='scrim')document.body.style.overflow=o?'hidden':'';}
+ d.style.transform='';if(s)s.style.opacity='';}
+function dockEl(){return $('.bottomNav')||$('#bottomnav')}
+function dockItems(){var d=dockEl();if(!d)return[];
+ return Array.prototype.slice.call(d.querySelectorAll('button')).filter(function(b){return b.offsetParent!==null})}
+function tabItems(){return dockItems().filter(function(b){
+ var v=b.getAttribute('data-bn')||b.getAttribute('data-v');
+ return v&&v!=='ai';})}
+function modalOpen(){return !!$('.modalScrim.open,.modalScrim.show,#aiSheet.show,.sheet.open,[role="dialog"].open')}
+
+/* ---------- 1. edge swipe drawer (finger-follow) ---------- */
+var drag=null;
+document.addEventListener('pointerdown',function(e){
+ if(e.pointerType==='mouse'&&e.button!==0)return;
+ var d=drawerEl();if(!d||innerWidth>=900&&d.id!=='sidebar')return;
+ if(innerWidth>=1100)return;
+ var open=isOpen();
+ if(!open&&e.clientX>30)return;
+ if(open&&!(e.target.closest&&e.target.closest('#drawer,#sidebar,#scrim,#overlay')))return;
+ drag={x0:e.clientX,y0:e.clientY,open:open,w:d.offsetWidth||300,moved:false,t:Date.now()};
+},{passive:true});
+document.addEventListener('pointermove',function(e){
+ if(!drag)return;var d=drawerEl(),s=scrimEl();if(!d)return;
+ var dx=e.clientX-drag.x0,dy=e.clientY-drag.y0;
+ if(!drag.moved&&Math.abs(dx)<8)return;
+ if(!drag.moved&&Math.abs(dy)>Math.abs(dx)){drag=null;return;}
+ drag.moved=true;
+ var base=drag.open?0:-drag.w;
+ var x=Math.max(-drag.w,Math.min(0,base+dx));
+ d.style.transition='none';d.style.transform='translateX('+x+'px)';
+ if(s){s.style.transition='none';s.style.opacity=String(1+x/drag.w);
+  s.style.pointerEvents='auto';}
+},{passive:true});
+function endDrag(e){
+ if(!drag)return;var d=drawerEl();var dx=e.clientX-drag.x0;
+ var dt=Math.max(1,Date.now()-drag.t),vel=dx/dt;
+ var shouldOpen=drag.open?(dx>-drag.w*0.35&&vel>-0.45):(dx>drag.w*0.3||vel>0.45);
+ var wasMoved=drag.moved;drag=null;
+ if(d)d.style.transition='';
+ if(wasMoved){setOpen(shouldOpen);
+  var kill=function(ev){ev.stopPropagation();ev.preventDefault();
+   document.removeEventListener('click',kill,true);};
+  document.addEventListener('click',kill,true);
+  setTimeout(function(){document.removeEventListener('click',kill,true)},350);}
+}
+document.addEventListener('pointerup',endDrag,{passive:true});
+document.addEventListener('pointercancel',endDrag,{passive:true});
+
+/* ---------- 2. screen swipe between tabs (Instagram style) ---------- */
+var sw=null;
+document.addEventListener('pointerdown',function(e){
+ if(e.pointerType==='mouse')return;
+ if(isOpen()||modalOpen()||!dockEl())return;
+ var t=e.target;
+ if(t.closest&&t.closest('input,textarea,select,[contenteditable],.bottomNav,#bottomnav,header,.drawer,#drawer,#sidebar,table,.modalScrim,#aiSheet'))return;
+ var sc=t.closest&&t.closest('[data-nm-hscroll]');
+ if(sc&&sc.scrollWidth>sc.clientWidth+4)return;
+ sw={x0:e.clientX,y0:e.clientY,dx:0,lock:0,t:Date.now()};
+},{passive:true});
+document.addEventListener('pointermove',function(e){
+ if(!sw)return;var dx=e.clientX-sw.x0,dy=e.clientY-sw.y0;
+ if(!sw.lock){if(Math.abs(dx)<14&&Math.abs(dy)<14)return;
+  sw.lock=Math.abs(dx)>Math.abs(dy)*1.4?1:-1;if(sw.lock<0){sw=null;return;}}
+ sw.dx=dx;
+ var m=$('main');if(m&&!RM){var r=dx*0.32;
+  m.style.transition='none';
+  m.style.transform='translateX('+r+'px) scale('+(1-Math.min(Math.abs(dx)/6000,.03))+')';
+  m.style.opacity=String(1-Math.min(Math.abs(dx)/1400,.25));}
+},{passive:true});
+function endSwipe(e){
+ if(!sw)return;var dx=sw.dx,dt=Math.max(1,Date.now()-sw.t),vel=dx/dt;sw=null;
+ var m=$('main');
+ if(m){m.style.transition='transform .45s cubic-bezier(.34,1.4,.64,1),opacity .3s';
+  m.style.transform='';m.style.opacity='';
+  setTimeout(function(){if(m)m.style.transition=''},480);}
+ if(Math.abs(dx)<64&&Math.abs(vel)<0.5)return;
+ var items=tabItems();if(items.length<2)return;
+ var idx=items.findIndex(function(b){return b.classList.contains('active')});
+ if(idx<0)idx=0;
+ var next=dx<0?idx+1:idx-1;
+ if(next<0||next>=items.length)return;
+ items[next].click();
+ if(navigator.vibrate)try{navigator.vibrate(8)}catch(_){}
+}
+document.addEventListener('pointerup',endSwipe,{passive:true});
+document.addEventListener('pointercancel',endSwipe,{passive:true});
+
+/* ---------- 3. dock finger / cursor slide ---------- */
+function bindDock(){
+ var d=dockEl();if(!d||d.dataset.nmSlide)return;d.dataset.nmSlide='1';
+ var sliding=false,cur=null;
+ function nearest(x){var best=null,bd=1e9;
+  dockItems().forEach(function(b){var r=b.getBoundingClientRect();
+   var c=r.left+r.width/2,dist=Math.abs(x-c);
+   if(dist<bd){bd=dist;best=b;}
+   var s=Math.max(1,1.32-dist/220);
+   b.style.transform='translateY('+(-(s-1)*16)+'px) scale('+s+')';});
+  return best;}
+ function reset(){dockItems().forEach(function(b){b.style.transform=''});}
+ d.addEventListener('pointerdown',function(e){sliding=true;cur=nearest(e.clientX);});
+ d.addEventListener('pointermove',function(e){
+  if(e.pointerType==='mouse'&&!sliding){nearest(e.clientX);return;}
+  if(sliding)cur=nearest(e.clientX);});
+ d.addEventListener('pointerleave',function(){if(!sliding)reset();});
+ d.addEventListener('pointerup',function(e){
+  if(!sliding)return;sliding=false;var target=cur;cur=null;reset();
+  if(target&&e.target!==target&&!target.contains(e.target)){
+   var kill=function(ev){ev.stopPropagation();ev.preventDefault();
+    document.removeEventListener('click',kill,true);};
+   document.addEventListener('click',kill,true);
+   setTimeout(function(){document.removeEventListener('click',kill,true)},350);
+   target.click();}});
+ d.addEventListener('pointercancel',function(){sliding=false;reset();});
+}
+bindDock();
+new MutationObserver(function(){bindDock();}).observe(document.documentElement,{childList:true,subtree:true});
+
+/* ---------- 4. cursor glow (desktop) ---------- */
+if(matchMedia('(pointer:fine)').matches&&!RM){
+ var cur=document.createElement('div');cur.className='nm-cursor';
+ document.body.appendChild(cur);
+ var mx=innerWidth/2,my=innerHeight/2,cx=mx,cy=my,hot=false;
+ document.addEventListener('pointermove',function(e){mx=e.clientX;my=e.clientY;
+  hot=!!(e.target.closest&&e.target.closest('a,button,select,input,.card,.choice'));},{passive:true});
+ (function loop(){cx+=(mx-cx)*0.16;cy+=(my-cy)*0.16;
+  cur.style.transform='translate('+(cx-17)+'px,'+(cy-17)+'px) scale('+(hot?1.9:1)+')';
+  cur.style.opacity=hot?'0.95':'0.55';
+  requestAnimationFrame(loop);})();
+}
+})();
 </script></body></html>
