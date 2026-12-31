@@ -1777,6 +1777,33 @@ input,select,textarea{transition:border-color .25s ease,box-shadow .3s ease,tran
  .marquee-track{animation:none!important}
  input.nm-search:focus{transform:none}
 }
+
+/* NM animation v3 STRONG VISIBLE (2026-12-31) — login/splash par bhi dikhe */
+@keyframes nmV3SplashBg{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+#loader,#splash{background:linear-gradient(135deg,#0b1b33,#123a6d,#0e7c72,#7c5cff,#f59e0b)!important;background-size:300% 300%!important;animation:nmV3SplashBg 4s ease infinite!important;color:#fff!important}
+#loader .mark,#splash .face{width:118px!important;height:118px!important;border-radius:32px!important;box-shadow:0 24px 70px rgba(0,0,0,.45),0 0 0 6px rgba(255,255,255,.22),0 0 60px rgba(245,158,11,.65)!important;animation:nmV3Logo 1.15s cubic-bezier(.34,1.56,.64,1) infinite!important;background:rgba(255,255,255,.94)!important}
+@keyframes nmV3Logo{0%,100%{transform:scale(1) rotate(-3deg) translateY(0)}50%{transform:scale(1.13) rotate(3deg) translateY(-12px)}}
+#loader h1,#loader h2,#splashName,#splash h1{color:#fff!important;animation:nmV3Pop .9s cubic-bezier(.34,1.8,.64,1) both!important;text-shadow:0 4px 30px rgba(0,0,0,.4)}
+#loader p,#splash p{color:rgba(255,255,255,.88)!important}
+.loaderBar{height:12px!important;background:rgba(255,255,255,.28)!important;box-shadow:inset 0 2px 6px rgba(0,0,0,.25)}
+.loaderBar i{animation-duration:.85s!important}
+@keyframes nmV3Pop{0%{opacity:0;transform:scale(.6) translateY(24px)}60%{opacity:1;transform:scale(1.06) translateY(-4px)}100%{opacity:1;transform:none}}
+@keyframes nmV3Hero{0%{opacity:0;transform:translateY(44px) scale(.94);filter:blur(10px)}60%{opacity:1;filter:blur(0)}100%{opacity:1;transform:none;filter:none}}
+h1>span,.authHero h1,.authHero h2,.greet,.pageTitle,#splashName{animation:nmV3Hero 1.15s cubic-bezier(.22,1,.36,1) both!important}
+h1>span:nth-of-type(2){animation-delay:.18s!important}
+.lead,.hero-cta,.chooser,.authHero p,.loginCard{animation:nmV3Pop .95s cubic-bezier(.34,1.56,.64,1) .22s both!important}
+@keyframes nmV3Card{0%{opacity:0;transform:translateY(38px) scale(.93) rotate(-1.2deg)}60%{opacity:1;transform:translateY(-5px) scale(1.015) rotate(.4deg)}100%{opacity:1;transform:none}}
+.stat,.price-card,.work-card,.collectCard,.bigAction,.feature-card,.plan-card{animation:nmV3Card .85s cubic-bezier(.34,1.56,.64,1) both}
+.stat:nth-child(2),.price-card:nth-child(2){animation-delay:.1s}.stat:nth-child(3),.price-card:nth-child(3){animation-delay:.2s}.stat:nth-child(4){animation-delay:.3s}.stat:nth-child(5){animation-delay:.4s}.stat:nth-child(6){animation-delay:.5s}
+@keyframes nmV3Num{0%{transform:scale(.55);opacity:0}55%{transform:scale(1.22);opacity:1}100%{transform:scale(1);opacity:1}}
+.stat b,.num,.big-num,.price-amt,.amt{display:inline-block;animation:nmV3Num 1.5s cubic-bezier(.34,1.8,.64,1) both}
+.bottomNav,#bottomnav{left:12px!important;right:12px!important;border-radius:26px!important;background:linear-gradient(135deg,rgba(11,27,51,.82),rgba(14,124,114,.72),rgba(124,92,255,.72))!important;backdrop-filter:blur(26px) saturate(1.9)!important;-webkit-backdrop-filter:blur(26px) saturate(1.9)!important;border:1.5px solid rgba(255,255,255,.55)!important;box-shadow:0 22px 55px rgba(11,27,51,.5),inset 0 1px 0 rgba(255,255,255,.7)!important;animation:nmV3Dock .8s cubic-bezier(.34,1.8,.64,1) both!important;color:#fff!important}
+@keyframes nmV3Dock{from{opacity:0;transform:translateY(70px) scale(.92)}to{opacity:1;transform:none}}
+.bottomNav button,#bottomnav button,.bottomNav a,#bottomnav a{color:#fff!important;animation:nmV3Pop .7s cubic-bezier(.34,1.8,.64,1) both}
+.bottomNav button:nth-child(2),#bottomnav button:nth-child(2){animation-delay:.08s}.bottomNav button:nth-child(3),#bottomnav button:nth-child(3){animation-delay:.16s}.bottomNav button:nth-child(4),#bottomnav button:nth-child(4){animation-delay:.24s}.bottomNav button:nth-child(5),#bottomnav button:nth-child(5){animation-delay:.32s}
+.bottomNav button.active,#bottomnav button.active,.bottomNav .active,#bottomnav .active{background:linear-gradient(135deg,#f59e0b,#ff7847)!important;color:#fff!important;border-radius:18px!important;box-shadow:0 10px 26px rgba(245,158,11,.55)!important;animation:nmV3Active 1.6s ease-in-out infinite!important}
+@keyframes nmV3Active{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.1) translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){#loader,#splash,#loader .mark,#splash .face,h1>span,.authHero h1,.stat,.stat b,.bottomNav,#bottomnav,.bottomNav button,#bottomnav button{animation:none!important}}
 </style></head><body>
 <div id="splash"><div class="face"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><h1 id="splashName">CounterVault</h1><p class="muted">Powered by NM Enterprises</p><div class="loaderBar"><i></i></div><p class="muted">Loading…</p></div>
 <header><button class="ghost burger" data-action="toggleDrawer" aria-label="Menu">☰</button><div class="brandTile"><img src="/icon.svg" alt="CounterVault logo" style="width:100%;height:100%;display:block;border-radius:inherit"></div><div><div class="brandName" id="title">CounterVault</div><div class="brandSub">Powered by NM Enterprises</div></div><span style="flex:1"></span><select id="lang" data-change="setLang"><option value="en">English</option><option value="hi">हिंदी</option><option value="pa">ਪੰਜਾਬੀ</option></select></header>
@@ -2501,10 +2528,10 @@ function countUp(el){
  var target=parseFloat(m[2].replace(/,/g,''));
  if(!isFinite(target)||target===0)return;
  var dec=(m[2].split('.')[1]||'').length;
- var finalText=el.textContent;
+ var finalText=(el.dataset.prefix||'')+fmtIN(target,dec)+(el.dataset.suffix||m[3]||'');if(!el.dataset.prefix&&el.textContent.trim()&&el.textContent.trim()!=='₹0')finalText=el.textContent;
  if(REDUCED)return;
  el.classList.add('nm-num','nm-counting');
- var t0=null,DUR=900;
+ var t0=null,DUR=1700;
  function step(ts){
   if(!t0)t0=ts;
   var p=Math.min((ts-t0)/DUR,1),e=1-Math.pow(1-p,3);
@@ -2514,7 +2541,7 @@ function countUp(el){
  }
  requestAnimationFrame(step);
 }
-var numIO=hasIO?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){numIO.unobserve(e.target);countUp(e.target);}});},{threshold:.4}):null;
+var numIO=hasIO?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){numIO.unobserve(e.target);countUp(e.target);}});},{threshold:.05}):null;
 function scanNumbers(root){
  var els=root.querySelectorAll('[data-count],.stat b,.stat strong,.kpi b,.kpi strong,.stat-num,.big-num,.num,.price-amt,.amt,.count-num');
  els.forEach(function(el){
