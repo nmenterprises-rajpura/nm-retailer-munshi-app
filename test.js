@@ -1595,4 +1595,61 @@ const pmPage=await (await worker.fetch(new Request('https://x/'),env)).text();
 ok('paymode UI visible select + options + badge',pmPage.includes("t('paymentMode')")&&pmPage.includes('Credit/Udhaar')&&pmPage.includes('payBadge')&&pmPage.includes('payModeChange'));
 
 
+
+// --- Manufacturer payment date separate from bill date (2027-01-01) ---
+const mpUser=await call('/api/auth/register','POST',{email:'mfrpay@test.com',password:'secret123456',firm_name:'MfrPay Firm',consent:true,age_confirmed:true});
+db.exec("UPDATE munshi_users SET plan='pro',plan_expires_at='2099-01-01' WHERE email='mfrpay@test.com'");
+const MPT=mpUser.d.token,MPUID=mpUser.d.user.id;
+await call('/api/purchases','POST',{manufacturer:'Balaji Trunk House',model:'Almirah 3 Door',qty:1,taxable:10000,gst_rate:18,paid:0,bill_no:'DEC12',date:'2026-12-12'},MPT);
+const mpBill=(await call('/api/purchases','GET',null,MPT)).d.purchases.find(x=>x.bill_no==='DEC12');
+let mpPay=await call('/api/payments','GET',null,MPT);
+ok('mfrpay 12 Dec bill payable + ITC deadline from bill date',
+ mpPay.d.payables.total===11800&&mpPay.d.manufacturer_bills[0].date==='2026-12-12'&&mpPay.d.itc_180[0].deadline==='2027-06-10');
+const mpPart=await call('/api/payments','POST',{party_type:'manufacturer',purchase_id:mpBill.id,amount:8000,method:'Bank Transfer',date:todayIso,note:'UTR123'},MPT);
+mpPay=await call('/api/payments','GET',null,MPT);
+let mpCash=await call('/api/cash-book?date='+todayIso,'GET',null,MPT);
+let mpDecCash=await call('/api/cash-book?date=2026-12-12','GET',null,MPT);
+ok('mfrpay partial today bank: due down, bank moves today not bill date',
+ mpPart.s===200&&mpPay.d.payables.total===3800&&mpCash.d.bank_balance===-8000&&mpCash.d.cash_in_hand===0&&mpDecCash.d.closing_bank===0&&mpPay.d.history[0].bill_date==='2026-12-12'&&mpPay.d.history[0].note==='UTR123');
+let mpDecDash=await call('/api/dashboard?month=2026-12','GET',null,MPT);
+let mpNowDash=await call('/api/dashboard?month='+todayIso.slice(0,7),'GET',null,MPT);
+ok('mfrpay report: purchase/GST Dec bill month, paid cashflow payment month',
+ mpDecDash.d.totals.purchase===11800&&mpDecDash.d.totals.paid===0&&mpNowDash.d.totals.paid===8000);
+// edit amount + date + mode + note
+const mpEdit=await call('/api/payments/'+mpPart.d.id,'PUT',{amount:10000,method:'Cash',date:'2026-12-31',note:'Corrected cash'},MPT);
+mpPay=await call('/api/payments','GET',null,MPT);mpCash=await call('/api/cash-book?date=2026-12-31','GET',null,MPT);mpDecCash=await call('/api/cash-book?date=2026-12-12','GET',null,MPT);
+ok('mfrpay edit payment amount/date/mode moves balance correctly',
+ mpEdit.s===200&&mpPay.d.payables.total===1800&&mpCash.d.cash_in_hand===-10000&&mpCash.d.bank_balance===0&&mpCash.d.closing_cash===-10000&&mpDecCash.d.closing_cash===0&&mpPay.d.history[0].note==='Corrected cash');
+ok('mfrpay edit overpay rejected',(await call('/api/payments/'+mpPart.d.id,'PUT',{amount:20000,method:'Cash',date:todayIso},MPT)).s===400);
+await call('/api/payments/'+mpPart.d.id,'DELETE',null,MPT);
+mpPay=await call('/api/payments','GET',null,MPT);mpCash=await call('/api/cash-book','GET',null,MPT);
+ok('mfrpay delete payment restores due and balance',mpPay.d.payables.total===11800&&mpCash.d.cash_in_hand===0&&mpCash.d.bank_balance===0);
+// old already-paid bill: base amount materializes once and is editable
+db.prepare("INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,payment_method,bill_no,date,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+ .run(MPUID,'Balaji Trunk House','Old Paid Model',1,5000,0,0,0,0,5000,5000,'Cash','OLDPAID','2026-12-12',new Date().toISOString());
+mpPay=await call('/api/payments','GET',null,MPT);
+const mpOldBill=mpPay.d.manufacturer_bills.find(x=>x.bill_no==='OLDPAID');
+ok('mfrpay old paid bill becomes one editable payment, no double count',
+ !!mpOldBill&&mpOldBill.payments.length===1&&mpOldBill.payments[0].amount===5000&&mpOldBill.payments[0].date==='2026-12-12');
+await call('/api/payments/'+mpOldBill.payments[0].id,'PUT',{amount:5000,method:'Bank Transfer',date:todayIso,note:'Paid today by account'},MPT);
+mpPay=await call('/api/payments','GET',null,MPT);mpCash=await call('/api/cash-book','GET',null,MPT);
+ok('mfrpay old paid correction: bank today, cash restored, still one payment',
+ mpCash.d.bank_balance===-5000&&mpCash.d.cash_in_hand===0&&mpPay.d.manufacturer_bills.find(x=>x.bill_no==='OLDPAID').payments.length===1);
+// purchase create with separate payment date/mode
+await call('/api/purchases','POST',{manufacturer:'Balaji Trunk House',model:'New Paid Model',qty:1,taxable:3000,gst_rate:0,paid:3000,payment_method:'Bank Transfer',payment_date:todayIso,payment_note:'Bank today',bill_no:'NEWPAID',date:'2026-12-12'},MPT);
+mpCash=await call('/api/cash-book','GET',null,MPT);mpDecCash=await call('/api/cash-book?date=2026-12-12','GET',null,MPT);
+ok('mfrpay stock-in paid date separate from bill date',mpCash.d.bank_balance===-8000&&mpDecCash.d.closing_bank===0);
+// ITC overdue clears when old bill fully paid today
+await call('/api/purchases','POST',{manufacturer:'Balaji Trunk House',model:'ITC Model',qty:1,taxable:10000,gst_rate:18,paid:0,bill_no:'ITCBILL',date:'2026-06-01'},MPT);
+mpPay=await call('/api/payments','GET',null,MPT);
+const mpItcBill=mpPay.d.manufacturer_bills.find(x=>x.bill_no==='ITCBILL');
+ok('mfrpay ITC overdue before payment',mpPay.d.itc_180.some(x=>x.purchase_id===mpItcBill.id&&x.status==='overdue'));
+await call('/api/payments','POST',{party_type:'manufacturer',purchase_id:mpItcBill.id,amount:11800,method:'Bank Transfer',date:todayIso},MPT);
+mpPay=await call('/api/payments','GET',null,MPT);
+ok('mfrpay ITC clears after full payment',!mpPay.d.itc_180.some(x=>x.purchase_id===mpItcBill.id));
+const mpPage=await (await worker.fetch(new Request('https://x/'),env)).text();
+ok('mfrpay UI payment date/record/edit/manufacturer bills present',
+ mpPage.includes('payPurDate')&&mpPage.includes('editPayment')&&mpPage.includes('manufacturer_bills')&&mpPage.includes("t('recordPayment')")&&mpPage.includes('paydate'));
+
+
 console.log(`\n${pass} passed, ${fail} failed`);process.exit(fail?1:0);
