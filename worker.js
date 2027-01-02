@@ -359,6 +359,11 @@ async function activatePaidOrder(db,order,paymentId,source,uid){
 //    cost_known=0 so the dashboard can warn instead of faking profit.
 const LEDGER_MANUAL=['opening','sales_return','purchase_return','damage','adjustment'];
 const r2=n=>+Number(n||0).toFixed(2);
+// Model/size naam ek jaisa rakho: "Almirah 78 x 36", "almirah 78×36" aur
+// "Almirah 78*36" ek hi stock hai, do size nahi. Spacing/x saaf hota hai,
+// case ka farak ledger grouping (modelKey) me merge ho jata hai.
+const canonModel=v=>String(v===undefined||v===null?'':v).trim().replace(/[\u00d7*]/g,'x').replace(/["\u2033]/g,'').replace(/\s+/g,' ').replace(/(\d)\s*x\s*(\d)/gi,'$1x$2').replace(/\s+([,./-])/g,'$1').slice(0,120);
+const modelKey=v=>canonModel(v).toLowerCase();
 const ledgerLocks=new Map();
 async function recomputeLedger(db,uid){
  // Ek user ke parallel recompute ek ke baad ek (same isolate); derived
@@ -377,9 +382,9 @@ async function recomputeLedgerInner(db,uid){
  sal.forEach(x=>ev.push({type:'sale',model:x.model,qty:num(x.qty),date:x.date,ref_type:'sale',ref_id:x.id,created_at:x.created_at||''}));
  man.forEach(x=>ev.push({type:x.type,model:x.model,qty_delta:num(x.qty_delta),given:(x.given_unit_cost===null||x.given_unit_cost===undefined)?null:num(x.given_unit_cost),date:x.date,ref_type:'manual',ref_id:x.id,created_at:x.created_at||''}));
  ev.sort((a,b)=>String(a.date).localeCompare(String(b.date))||(PRIO[a.type]-PRIO[b.type])||String(a.created_at).localeCompare(String(b.created_at))||((a.ref_id||0)-(b.ref_id||0)));
- const st={};let seq=0;const derived=[],manualUpd=[];
+ const st={},display={};let seq=0;const derived=[],manualUpd=[];
  for(const e of ev){
-  const m=st[e.model]||(st[e.model]={qty:0,value:0,lastAvg:0});
+  const key=modelKey(e.model);if(!display[key])display[key]=canonModel(e.model);e.model=display[key];const m=st[key]||(st[key]={qty:0,value:0,lastAvg:0});
   const avg=m.qty>0?m.value/m.qty:(m.lastAvg||0);
   let qd=0,vd=0,unit=0,known=1;
   if(e.type==='purchase'){qd=e.qty;vd=r2(e.value);unit=qd>0?r2(vd/qd):0}
@@ -392,12 +397,12 @@ async function recomputeLedgerInner(db,uid){
   if(m.qty>0)m.lastAvg=m.value/m.qty;
   seq++;
   const row={unit_cost:unit,value_delta:vd,cost_known:known,balance_qty:m.qty,balance_value:m.value,seq};
-  if(e.ref_type==='manual')manualUpd.push({id:e.ref_id,...row});
+  if(e.ref_type==='manual')manualUpd.push({id:e.ref_id,model:e.model,...row});
   else derived.push({model:e.model,type:e.type,qty_delta:qd,date:e.date,ref_type:e.ref_type,ref_id:e.ref_id,...row});
  }
  const stmts=[db.prepare("DELETE FROM munshi_inventory_ledger WHERE user_id=? AND ref_type IN ('purchase','sale')").bind(uid)];
  for(const d of derived)stmts.push(db.prepare('INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,unit_cost,value_delta,ref_type,ref_id,date,cost_known,balance_qty,balance_value,seq,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(uid,d.model,d.type,d.qty_delta,d.unit_cost,d.value_delta,d.ref_type,d.ref_id,d.date,d.cost_known,d.balance_qty,d.balance_value,d.seq,now()));
- for(const d of manualUpd)stmts.push(db.prepare('UPDATE munshi_inventory_ledger SET unit_cost=?,value_delta=?,cost_known=?,balance_qty=?,balance_value=?,seq=? WHERE id=? AND user_id=?').bind(d.unit_cost,d.value_delta,d.cost_known,d.balance_qty,d.balance_value,d.seq,d.id,uid));
+ for(const d of manualUpd)stmts.push(db.prepare('UPDATE munshi_inventory_ledger SET model=?,unit_cost=?,value_delta=?,cost_known=?,balance_qty=?,balance_value=?,seq=? WHERE id=? AND user_id=?').bind(d.model,d.unit_cost,d.value_delta,d.cost_known,d.balance_qty,d.balance_value,d.seq,d.id,uid));
  if(typeof db.batch==='function')await db.batch(stmts);else for(const st of stmts)await st.run();
  return derived.length+manualUpd.length;
 }
@@ -405,8 +410,41 @@ async function recomputeLedgerInner(db,uid){
 // sale rows (legacy data from before the ledger, or any drift), recompute.
 async function ensureLedger(db,uid,purCount,salCount){
  const c=await db.prepare("SELECT COUNT(*) c FROM munshi_inventory_ledger WHERE user_id=? AND ref_type IN ('purchase','sale')").bind(uid).first();
- if(!c||c.c!==purCount+salCount)await recomputeLedger(db,uid);
+ if(!c||c.c!==purCount+salCount){await recomputeLedger(db,uid);return}
+ // Purani duplicate size spelling ("78 x 36" vs "78x36") bina kisi edit ke
+ // bhi ek stock me merge ho jaye — dashboard khulte hi saaf.
+ const models=(await db.prepare("SELECT model FROM munshi_purchases WHERE user_id=? UNION SELECT model FROM munshi_sales WHERE user_id=? UNION SELECT model FROM munshi_inventory_ledger WHERE user_id=? AND ref_type='manual'").bind(uid,uid,uid).all()).results.map(x=>x.model);
+ const keys=new Set(models.map(modelKey));
+ if(keys.size<models.length||models.some(m=>m!==canonModel(m)))await recomputeLedger(db,uid);
 }
+// Sold-qty guard: Stock In edit/delete se stock kabhi sold qty se neeche
+// nahi jayega. Poori timeline replay karke affected model ka sabse kam
+// balance pehle/baad compare hota hai; pehle se negative purana data
+// (bina purchase sale) edit ko bina wajah block nahi karta, sirf aur
+// bigadne par rokta hai.
+async function stockGuardError(db,uid,change){
+ const [pur,sal,man]=await Promise.all([
+  db.prepare('SELECT id,model,qty,date,created_at FROM munshi_purchases WHERE user_id=?').bind(uid).all(),
+  db.prepare('SELECT id,model,qty,date,created_at FROM munshi_sales WHERE user_id=?').bind(uid).all(),
+  db.prepare("SELECT id,model,type,qty_delta,date,created_at FROM munshi_inventory_ledger WHERE user_id=? AND ref_type='manual'").bind(uid).all()]).then(a=>a.map(x=>x.results));
+ const PRIO={opening:0,purchase:1,sales_return:2,purchase_return:3,damage:4,adjustment:5,sale:6};
+ const build=apply=>{const ev=[];
+  pur.forEach(x=>{if(apply&&change.id===x.id){if(change.delete)return;ev.push({type:'purchase',model:change.model,qty:num(change.qty),date:change.date,created_at:x.created_at||'',ref_id:x.id})}else ev.push({type:'purchase',model:x.model,qty:num(x.qty),date:x.date,created_at:x.created_at||'',ref_id:x.id})});
+  sal.forEach(x=>ev.push({type:'sale',model:x.model,qty:-num(x.qty),date:x.date,created_at:x.created_at||'',ref_id:x.id}));
+  man.forEach(x=>ev.push({type:x.type,model:x.model,qty:num(x.qty_delta),date:x.date,created_at:x.created_at||'',ref_id:x.id}));
+  ev.sort((a,b)=>String(a.date).localeCompare(String(b.date))||(PRIO[a.type]-PRIO[b.type])||String(a.created_at).localeCompare(String(b.created_at))||((a.ref_id||0)-(b.ref_id||0)));
+  const bal={},min={},sold={};
+  for(const e of ev){const k=modelKey(e.model);bal[k]=r2((bal[k]||0)+e.qty);if(min[k]===undefined||bal[k]<min[k])min[k]=bal[k];if(e.type==='sale')sold[k]=r2((sold[k]||0)-e.qty)}
+  return{min,bal,sold}};
+ const before=build(false),after=build(true);
+ const oldRow=pur.find(x=>x.id===change.id);
+ const keys=new Set([oldRow?modelKey(oldRow.model):'',change.model?modelKey(change.model):''].filter(Boolean));
+ for(const k of keys){
+  const bMin=before.min[k]===undefined?0:before.min[k],aMin=after.min[k]===undefined?0:after.min[k];
+  if(aMin<-0.001&&aMin<bMin-0.001){
+   const name=canonModel(change.model&&modelKey(change.model)===k?change.model:(oldRow?oldRow.model:k));
+   return 'Stock "'+name+'" me '+(after.sold[k]||0)+' already sold hai. Quantity sold se kam, size change ya delete karne se stock negative ho jayega. Pehle sale bill theek karo, ya quantity sold ke barabar/zyada rakho.'}}
+ return null}
 const MAX_QTY=100000,MAX_MONEY=1000000000; // security caps: 1 lakh pieces / Rs100 crore per entry, legit shop kabhi nahi takrayegi
 const validQty=(b,def)=>{const q=(b.qty===undefined||b.qty===''||b.qty===null)?def:num(b.qty);return q>0&&q<=MAX_QTY?q:null};
 const badMoney=(...vs)=>vs.some(v=>{const n=num(v);return n<0||n>MAX_MONEY});
@@ -1212,21 +1250,22 @@ async function api(req,env,url){
  if(p==='/api/pin/verify'&&req.method==='POST'){const b=await bodyJson(req);if(!u.pin_hash)return J({ok:true});if(await guessBlocked(db,env,'pin:'+u.id))return J({ok:false,error:'Too many wrong PIN tries. Wait 15 minutes.',attempts_left:0,attempts_max:10,locked:true},429);const pinOk=await checkPw(b.pin||'',u.pin_hash);if(pinOk){await guessOk(db,env,'pin:'+u.id);return J({ok:true,attempts_left:10,attempts_max:10})}const left=Math.max(0,10-await guessFail(db,env,'pin:'+u.id));return J({ok:false,error:left?'Wrong PIN. '+left+' tries left.':'Too many wrong PIN tries. Wait 15 minutes.',attempts_left:left,attempts_max:10,locked:left===0})}
  if(p==='/api/manufacturers'){if(req.method==='POST'){const b=await bodyJson(req);if(!str(b.name,120))return J({error:'Name required'},400);await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,phone,gstin,created_at) VALUES(?,?,?,?,?)').bind(u.id,str(b.name,120),str(b.phone,20),str(b.gstin,15).toUpperCase(),now()).run()}return J({manufacturers:(await db.prepare('SELECT * FROM munshi_manufacturers WHERE user_id=? ORDER BY name').bind(u.id).all()).results})}
  if(p==='/api/purchases'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,null);
-  const manufacturer=str(b.manufacturer,120),model=str(b.model,120),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
+  const manufacturer=str(b.manufacturer,120),model=canonModel(b.model),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
   if(!manufacturer)return J({error:'Choose or write the manufacturer first'},400);
   if(!model)return J({error:'Write the model first'},400);
   if(qty===null)return J({error:'Quantity must be more than 0'},400);
   if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
   if(!gstinOk(partyGstin))return J({error:'Manufacturer GSTIN format looks wrong, or leave it blank'},400);
-  if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
-  const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+  if(badMoney(b.taxable,b.paid,b.rate_per_piece)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+  const taxableAmt=num(b.rate_per_piece)>0?r2(qty*num(b.rate_per_piece)):num(b.taxable);
+  const g=gst(taxableAmt,num(b.gst_rate),b.inter_state);
   // Paid more than bill = bill full + extra is manufacturer advance for next order.
   const paidTotal=r2(num(b.paid)),billPaid=r2(Math.min(paidTotal,g.total)),advanceAmt=r2(paidTotal-billPaid);
   const payDate=b.payment_date?validDate(b.payment_date):date;if(!payDate)return J({error:'Keep the payment date format YYYY-MM-DD'},400);
   const payMode=canonicalPayMode(b.payment_method,'Cash');if(num(b.paid)>0&&payMode==='Credit/Udhaar')return J({error:'Credit/Udhaar means not paid yet. Keep Paid ₹0, or choose Cash, UPI, Bank Transfer or Card.'},400);
   await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,manufacturer,now()).run();
   const purIns=await db.prepare('INSERT INTO munshi_purchases(user_id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,bill_photo,created_at,due_date,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-   .bind(u.id,manufacturer,model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,billPaid,str(b.hsn,20),str(b.bill_no,60),partyGstin,date,safePhoto(b.bill_photo),now(),b.due_date&&validDate(b.due_date)?validDate(b.due_date):'',payMode).run();
+   .bind(u.id,manufacturer,model,qty,taxableAmt,num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,billPaid,str(b.hsn,20),str(b.bill_no,60),partyGstin,date,safePhoto(b.bill_photo),now(),b.due_date&&validDate(b.due_date)?validDate(b.due_date):'',payMode).run();
   if(billPaid>0)await db.prepare('INSERT INTO munshi_payments(user_id,party_type,party_name,sale_id,purchase_id,amount,method,note,date,created_at,allocation) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
    .bind(u.id,'manufacturer',manufacturer,null,purIns.meta.last_row_id,billPaid,payMode,str(b.payment_note||b.note,300),payDate,now(),'bill').run();
   if(advanceAmt>0)await db.prepare('INSERT INTO munshi_payments(user_id,party_type,party_name,sale_id,purchase_id,amount,method,note,date,created_at,allocation) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -1235,7 +1274,7 @@ async function api(req,env,url){
   if(req.method!=='GET'&&req.method!=='POST')return J({error:'Not found'},404);
   return J({purchases:(await db.prepare('SELECT id,manufacturer,model,qty,taxable,gst_rate,cgst,sgst,igst,total,paid,hsn,bill_no,party_gstin,date,due_date,payment_method,(bill_photo<>\'\') AS has_photo FROM munshi_purchases WHERE user_id=? ORDER BY date DESC,id DESC').bind(u.id).all()).results})}
  if(p==='/api/sales'){if(req.method==='POST'){const b=await bodyJson(req);const qty=validQty(b,1);
-  const customer=str(b.customer,120),model=str(b.model,120),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
+  const customer=str(b.customer,120),model=canonModel(b.model),date=b.date?validDate(b.date):today(),partyGstin=str(b.party_gstin,15).toUpperCase();
   if(!customer)return J({error:'Write the customer name first'},400);
   if(!model)return J({error:'Write the model first'},400);
   if(qty===null)return J({error:'Quantity must be more than 0'},400);
@@ -1263,23 +1302,31 @@ async function api(req,env,url){
  const cm=p.match(/^\/api\/(purchases|sales|expenses|manufacturers)\/(\d+)$/);
  if(cm&&(req.method==='PUT'||req.method==='DELETE')){const kind=cm[1],id=+cm[2],tbl='munshi_'+kind;
   const row=await db.prepare(`SELECT * FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).first();if(!row)return J({error:'Not found'},404);
-  if(req.method==='DELETE'){if(kind==='purchases')await db.prepare('DELETE FROM munshi_payments WHERE user_id=? AND purchase_id=?').bind(u.id,id).run();if(kind==='sales')await db.prepare('DELETE FROM munshi_payments WHERE user_id=? AND sale_id=?').bind(u.id,id).run();await db.prepare(`DELETE FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).run();if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await audit(db,u.id,'delete',kind,id,row,null);return J({ok:true,deleted:id})}
+  if(req.method==='DELETE'){if(kind==='purchases'){const ge=await stockGuardError(db,u.id,{id,delete:true});if(ge)return J({error:ge},400);await db.prepare('DELETE FROM munshi_payments WHERE user_id=? AND purchase_id=?').bind(u.id,id).run();}if(kind==='sales')await db.prepare('DELETE FROM munshi_payments WHERE user_id=? AND sale_id=?').bind(u.id,id).run();await db.prepare(`DELETE FROM ${tbl} WHERE id=? AND user_id=?`).bind(id,u.id).run();if(kind==='purchases'||kind==='sales')await recomputeLedger(db,u.id);await audit(db,u.id,'delete',kind,id,row,null);return J({ok:true,deleted:id})}
   const b=await bodyJson(req);
   if(kind==='manufacturers'){const name=str(b.name,120);if(!name)return J({error:'Name required'},400);await db.prepare('UPDATE munshi_manufacturers SET name=?,phone=?,gstin=? WHERE id=? AND user_id=?').bind(name,str(b.phone,20),str(b.gstin,15).toUpperCase(),id,u.id).run();if(name!==row.name){await db.prepare('UPDATE munshi_purchases SET manufacturer=? WHERE user_id=? AND manufacturer=?').bind(name,u.id,row.name).run();await db.prepare("UPDATE munshi_payments SET party_name=? WHERE user_id=? AND party_type='manufacturer' AND party_name=?").bind(name,u.id,row.name).run()}}
-  else if(kind==='purchases'){const qty=validQty(b,null);const manufacturer=str(b.manufacturer,120),model=str(b.model,120),date=b.date?validDate(b.date):row.date,partyGstin=str(b.party_gstin,15).toUpperCase();
+  else if(kind==='purchases'){const qty=validQty(b,null);const manufacturer=str(b.manufacturer,120),model=canonModel(b.model),date=b.date?validDate(b.date):row.date,partyGstin=(b.party_gstin===undefined?row.party_gstin:str(b.party_gstin,15).toUpperCase());
    if(!manufacturer)return J({error:'Choose or write the manufacturer first'},400);if(!model)return J({error:'Write the model first'},400);
    if(qty===null)return J({error:'Quantity must be more than 0'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
    if(!gstinOk(partyGstin))return J({error:'Manufacturer GSTIN format looks wrong, or leave it blank'},400);
-   if(badMoney(b.taxable,b.paid)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
-   const g=gst(num(b.taxable),num(b.gst_rate),b.inter_state);
+   if(badMoney(b.taxable,b.paid,b.rate_per_piece)||badGstRate(b.gst_rate))return J({error:'Amount cannot be negative or too large, and GST rate must be 0-100'},400);
+   const taxableAmt=num(b.rate_per_piece)>0?r2(qty*num(b.rate_per_piece)):(b.taxable===undefined?num(row.taxable):num(b.taxable));
+   const gstRate=b.gst_rate===undefined?num(row.gst_rate):num(b.gst_rate);
+   const g=gst(taxableAmt,gstRate,b.inter_state===undefined?num(row.igst)>0:b.inter_state);
    const desiredPaidRaw=b.paid===undefined||b.paid===''||b.paid===null?num(row.paid):num(b.paid);
    const desiredPaid=r2(Math.min(desiredPaidRaw,g.total));
    const payDate=b.payment_date?validDate(b.payment_date):today();if(!payDate)return J({error:'Keep the payment date format YYYY-MM-DD'},400);
    const payMode=canonicalPayMode(b.payment_method,payModeLabel(row.payment_method)==='Not recorded'?'Cash':payModeLabel(row.payment_method));
    if(desiredPaid>num(row.paid)&&payMode==='Credit/Udhaar')return J({error:'Credit/Udhaar means not paid yet. Choose Cash, UPI, Bank Transfer or Card for a payment.'},400);
+   const ge=await stockGuardError(db,u.id,{id,model,qty,date});if(ge)return J({error:ge},400);
    await ensureBillPayments(db,u.id);
    await db.prepare('INSERT OR IGNORE INTO munshi_manufacturers(user_id,name,created_at) VALUES(?,?,?)').bind(u.id,manufacturer,now()).run();
-   await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=?,payment_method=? WHERE id=? AND user_id=?').bind(manufacturer,model,qty,num(b.taxable),num(b.gst_rate),g.cgst,g.sgst,g.igst,g.total,desiredPaid,str(b.hsn,20),str(b.bill_no,60),partyGstin,date,payMode,id,u.id).run();
+   await db.prepare('UPDATE munshi_purchases SET manufacturer=?,model=?,qty=?,taxable=?,gst_rate=?,cgst=?,sgst=?,igst=?,total=?,paid=?,hsn=?,bill_no=?,party_gstin=?,date=?,payment_method=? WHERE id=? AND user_id=?').bind(manufacturer,model,qty,taxableAmt,gstRate,g.cgst,g.sgst,g.igst,g.total,desiredPaid,b.hsn===undefined?row.hsn:str(b.hsn,20),b.bill_no===undefined?row.bill_no:str(b.bill_no,60),partyGstin,date,payMode,id,u.id).run();
+   if(manufacturer!==row.manufacturer){const applied=(await db.prepare("SELECT * FROM munshi_payments WHERE user_id=? AND purchase_id=? AND COALESCE(allocation,'bill')='advance_applied'").bind(u.id,id).all()).results;
+    for(const ap of applied){if(ap.source_payment_id){const src=await db.prepare('SELECT * FROM munshi_payments WHERE id=? AND user_id=?').bind(ap.source_payment_id,u.id).first();
+     if(src&&src.party_name!==manufacturer){await db.prepare('UPDATE munshi_payments SET amount=? WHERE id=? AND user_id=?').bind(r2(num(src.amount)-num(ap.amount)),src.id,u.id).run();
+      const ins=await db.prepare('INSERT INTO munshi_payments(user_id,party_type,party_name,sale_id,purchase_id,amount,method,note,date,created_at,allocation) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(u.id,'manufacturer',manufacturer,null,null,num(ap.amount),ap.method,'Advance moved with bill manufacturer correction',ap.date,now(),'advance').run();
+      await db.prepare('UPDATE munshi_payments SET source_payment_id=? WHERE id=? AND user_id=?').bind(ins.meta.last_row_id,ap.id,u.id).run()}}}}
    await db.prepare('UPDATE munshi_payments SET party_name=? WHERE user_id=? AND purchase_id=?').bind(manufacturer,u.id,id).run();
    const delta=r2(desiredPaid-num(row.paid));
    if(delta>0.005)await db.prepare('INSERT INTO munshi_payments(user_id,party_type,party_name,sale_id,purchase_id,amount,method,note,date,created_at,allocation) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -1289,7 +1336,7 @@ async function api(req,env,url){
     for(const pay of rows){if(cut<=0.005)break;const amt=num(pay.amount);
      if(amt<=cut+0.005){await db.prepare('DELETE FROM munshi_payments WHERE id=? AND user_id=?').bind(pay.id,u.id).run();cut=r2(cut-amt)}
      else{await db.prepare('UPDATE munshi_payments SET amount=? WHERE id=? AND user_id=?').bind(r2(amt-cut),pay.id,u.id).run();cut=0}}}}
-  else if(kind==='sales'){const qty=validQty(b,1);const customer=str(b.customer,120),model=str(b.model,120),date=b.date?validDate(b.date):row.date,partyGstin=str(b.party_gstin,15).toUpperCase();
+  else if(kind==='sales'){const qty=validQty(b,1);const customer=str(b.customer,120),model=canonModel(b.model),date=b.date?validDate(b.date):row.date,partyGstin=str(b.party_gstin,15).toUpperCase();
    if(!customer)return J({error:'Write the customer name first'},400);if(!model)return J({error:'Write the model first'},400);
    if(qty===null)return J({error:'Quantity must be more than 0'},400);if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
    if(!gstinOk(partyGstin))return J({error:'Customer GSTIN format looks wrong, or leave it blank'},400);
@@ -1317,7 +1364,7 @@ async function api(req,env,url){
     if(type==='sales_return'&&(b.amount===undefined||b.amount===''||b.amount===null))return J({error:'Enter the customer return amount (without GST), otherwise profit will look higher than it is'},400);
     const date=b.date?validDate(b.date):today();if(!date)return J({error:'Keep the date format YYYY-MM-DD'},400);
     const qd=(type==='purchase_return'||type==='damage')?-Math.abs(q):(type==='adjustment'?q:Math.abs(q));
-    const ins=await db.prepare("INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,given_unit_cost,amount,ref_type,date,note,created_at) VALUES(?,?,?,?,?,?,'manual',?,?,?)").bind(u.id,str(b.model,120),type,qd,hasCost?num(b.unit_cost):null,num(b.amount),date,String(b.note||'').slice(0,300),now()).run();
+    const ins=await db.prepare("INSERT INTO munshi_inventory_ledger(user_id,model,type,qty_delta,given_unit_cost,amount,ref_type,date,note,created_at) VALUES(?,?,?,?,?,?,'manual',?,?,?)").bind(u.id,canonModel(b.model),type,qd,hasCost?num(b.unit_cost):null,num(b.amount),date,String(b.note||'').slice(0,300),now()).run();
     await recomputeLedger(db,u.id);await log(db,u.id,'ledger_'+type,str(b.model,120)+' '+qd);
     const row=await db.prepare('SELECT * FROM munshi_inventory_ledger WHERE id=? AND user_id=?').bind(ins.meta.last_row_id,u.id).first();
     return J({ok:true,entry:row,costing:'weighted-average'})}
@@ -1389,7 +1436,7 @@ async function api(req,env,url){
   const totalsOut={purchase:sum(pm,'total'),purchase_taxable:sum(pm,'taxable'),sale:sum(sm,'total'),revenue_taxable:revenueTaxable,cogs,gross_profit:grossProfit,operating_profit:operatingProfit,inventory_loss:inventoryLoss,cashflow:cashflowMonth,closing_stock_qty:closingQty,closing_stock_value:closingValue,received:receivedMonth,paid:paidMonth,expense:sum(em,'amount'),cgst:r2(sum(pm,'cgst')+sum(sm,'cgst')),sgst:r2(sum(pm,'sgst')+sum(sm,'sgst')),igst:r2(sum(pm,'igst')+sum(sm,'igst')),profit:operatingProfit};
   if(!hasFeature(u,'report')){for(const k of['cogs','gross_profit','operating_profit','profit','cashflow','inventory_loss','revenue_taxable','cgst','sgst','igst'])totalsOut[k]=null;ai.gross_profit=null;ai.operating_profit=null;ai.cogs=null;ai.cashflow=null;ai.profit_margin_percent=null;ai.gross_margin_percent=null;ai.gst=null;ai.revenue_taxable=null;ai.summary='Profit and CA/GST report are in the Pro plan (₹599/month or ₹5,999/year). See Plans in the app.';ai.alerts=ai.alerts.filter(x=>!/profit|GST credit|Cost missing/.test(x.title));ai.models.forEach(m=>{m.avg_cost=null})}
   if(!hasFeature(u,'low_stock'))ai.models.forEach(m=>{m.cover_days=null})
-  return J({month,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',ai,stock,stock_value:stockValueTotal,costing:'weighted-average',inventory_ledger:ledger.slice(-50).reverse(),stock_left:r2(Object.values(stock).reduce((a,b)=>a+b,0)),purchases:pm,sales:sm,open_sales:sal.filter(x=>x.total>x.received),expenses:em,totals:totalsOut,customer_dues:duesC,manufacturer_dues:duesM,manufacturer_advances:manufacturerAdvances,advance_total:r2(Object.values(manufacturerAdvances).reduce((a,x)=>a+x,0)),received_by:receivedBy,payment_modes:paymentModes,firm:pub(u)})}
+  return J({month,plan:planOf(u),plan_expires_at:u.plan_expires_at||'',ai,stock,stock_value:stockValueTotal,costing:'weighted-average',inventory_ledger:ledger.slice(-50).reverse(),stock_left:r2(Object.values(stock).reduce((a,b)=>a+b,0)),purchases:pm,stock_ins:[...pur].sort((a,b)=>String(b.date).localeCompare(String(a.date))||b.id-a.id),sales:sm,open_sales:sal.filter(x=>x.total>x.received),expenses:em,totals:totalsOut,customer_dues:duesC,manufacturer_dues:duesM,manufacturer_advances:manufacturerAdvances,advance_total:r2(Object.values(manufacturerAdvances).reduce((a,x)=>a+x,0)),received_by:receivedBy,payment_modes:paymentModes,firm:pub(u)})}
 
  if(p==='/api/cash-book'){
   const f=await financeRows(db,u.id);
@@ -2583,7 +2630,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
      karke padh raha tha wahi rakho, upar mat phenko. */
   if(d&&!['buy','sell','expense','support','security'].includes(view)){const y=window.scrollY;await render();if(window.scrollY!==y)window.scrollTo(0,y);}return x});
   if(!d){app.innerHTML=skeleton();try{d=await load}catch(e){app.innerHTML='<div class=card><h2>Connection problem</h2><p class=muted>'+esc(e.message)+'</p><button data-action="retryRender">Try again</button> <button class=ghost data-action="logout">Logout</button></div>';return}}}
- const day=new Date().getDate();window._rows={purchases:d.purchases,sales:d.sales,expenses:d.expenses};
+ const day=new Date().getDate();window._rows={purchases:d.stock_ins||d.purchases,sales:d.sales,expenses:d.expenses};
  if(view==='home'){const a=d.ai||{};const daily=a.daily_sales||[];const mx=Math.max(...daily.map(x=>x.sale),1);const w=scoreWords(a);
   const lowModels=Object.entries(d.stock).filter(([k,v])=>v<=2).sort((x,y)=>x[1]-y[1]);
   const collect=Object.values(d.customer_dues).reduce((x,y)=>x+y,0),pay=Object.values(d.manufacturer_dues).reduce((x,y)=>x+y,0);
@@ -2600,7 +2647,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +'<h3 class=sectionHead>'+t('stockLeft')+'</h3><div class="card" style="padding:8px 20px">'+(Object.entries(d.stock).length?Object.entries(d.stock).map(([k,v])=>'<div class="row stockrow" data-m="'+esc(k)+'" data-action="sellModel"><span><b>'+esc(k)+'</b></span><span>'+qtyBadge(v)+' <b style="color:#b45309">'+t('makeBill')+' →</b></span></div>').join(''):'<p class=muted>No stock yet. Tap '+t('stockIn')+' to add your first model.</p>')+'</div>'+adBanner();
   countUp();loadAccessCards()}
  if(view==='ai')app.innerHTML=hasF('naiyer_chat')?'<div class="card">'+aiHtml(d,true)+'</div>':lockCard('naiyer_chat');
- if(view==='buy'){if(!MC)MC=(await api('/api/manufacturers')).manufacturers;const m=MC;app.innerHTML='<div class=card><h2>'+t('buy')+'</h2><label>Manufacturer</label><select id=mfr data-change="mfrNew"><option value="">Choose manufacturer…</option>'+m.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'<option value="__new">+ New manufacturer</option></select><input id=mfrname placeholder="New manufacturer name" style="display:none"><input id=model placeholder="Model"><input id=qty type=number placeholder=Qty><input id=taxable type=number placeholder="Amount before GST ₹"><input id=rate type=number placeholder="GST rate %" value="'+(localStorage.defaultGst||18)+'"><label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label><label>'+t('billDate')+'</label><input id=date type=date><label>Paid ₹ (bill se zyada = advance)</label><input id=paid type=number placeholder="Paid ₹ — extra advance banega"><label>'+t('paymentDate')+'</label><input id=paydate type=date value="'+istToday()+'"><label>'+t('paymentMode')+'</label><select id=paymethod><option>Cash</option><option>UPI</option><option>Bank Transfer</option><option>Card</option></select><input id=paynote placeholder="Payment note / reference (optional)"><p class=muted>Bill date and payment date can be different. Example: bill 12 December, paid today by bank — keep bill date 12 December and payment date today. Later payment or correction: Payments screen. Bill se zyada paid karoge to extra usi manufacturer ka advance balance banega, next bill me Use advance se lagega.</p><input id=hsn placeholder="HSN code"><input id=billno placeholder="Bill number"><input id=pgstin placeholder="Manufacturer GSTIN"><label>Bill photo</label><input id=photo type=file accept="image/*"><button class=ghost id=scanbtn data-action="scanBill" data-arg="buy">✦ AI Scan Bill</button> <button data-action="saveBuy">Save Purchase</button></div><div class=card>'+d.purchases.map(x=>'<div class=row><span>'+esc(x.manufacturer)+' · '+esc(x.model)+' ×'+x.qty+'<br><span class=muted>Bill '+esc(x.date)+' · Paid '+rs(x.paid)+' · Balance '+rs(Math.max(x.total-x.paid,0))+'</span></span><b>'+rs(x.total)+'</b>'+rowBtns('purchases',x)+'</div>').join('')+'</div><div class=card><h3>Manufacturers</h3><p class=muted>If a name is wrong, tap Edit. Deleting will not remove old purchases.</p>'+m.map(x=>'<div class=row><span>'+esc(x.name)+'</span>'+rowBtns('manufacturers',x)+'</div>').join('')+'</div>'}
+ if(view==='buy'){if(!MC)MC=(await api('/api/manufacturers')).manufacturers;const m=MC;app.innerHTML='<div class=card><h2>'+t('buy')+'</h2><label>Manufacturer</label><select id=mfr data-change="mfrNew"><option value="">Choose manufacturer…</option>'+m.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'<option value="__new">+ New manufacturer</option></select><input id=mfrname placeholder="New manufacturer name" style="display:none"><label>Item / Model / Size</label><input id=model placeholder="Item / Model / Size — e.g. Almirah 78x36"><label>Qty</label><input id=qty type=number placeholder=Qty><label>Rate per piece ₹ (before GST)</label><input id=ratepc type=number placeholder="Rate per piece ₹"><label>Amount before GST ₹ (qty × rate)</label><input id=taxable type=number placeholder="Amount before GST ₹"><input id=rate type=number placeholder="GST rate %" value="'+(localStorage.defaultGst||18)+'"><label><input type=checkbox id=inter style="width:auto"> Other state (IGST)</label><label>'+t('billDate')+'</label><input id=date type=date><label>Paid ₹ (bill se zyada = advance)</label><input id=paid type=number placeholder="Paid ₹ — extra advance banega"><label>'+t('paymentDate')+'</label><input id=paydate type=date value="'+istToday()+'"><label>'+t('paymentMode')+'</label><select id=paymethod><option>Cash</option><option>UPI</option><option>Bank Transfer</option><option>Card</option></select><input id=paynote placeholder="Payment note / reference (optional)"><p class=muted>Bill date and payment date can be different. Example: bill 12 December, paid today by bank — keep bill date 12 December and payment date today. Later payment or correction: Payments screen. Bill se zyada paid karoge to extra usi manufacturer ka advance balance banega, next bill me Use advance se lagega.</p><input id=hsn placeholder="HSN code"><input id=billno placeholder="Bill number"><input id=pgstin placeholder="Manufacturer GSTIN"><label>Bill photo</label><input id=photo type=file accept="image/*"><button class=ghost id=scanbtn data-action="scanBill" data-arg="buy">✦ AI Scan Bill</button> <button data-action="saveBuy">Save Purchase</button></div><div class=card><h3>Stock In entries — galti ho to Edit</h3><p class=muted>Size, qty, rate, manufacturer ya date galat ho to Edit dabao. Same size dobara likhne par stock ek hi me merge hoga.</p>'+(d.stock_ins||d.purchases).map(x=>'<div class=row><span>'+esc(x.manufacturer)+' · '+esc(x.model)+' ×'+x.qty+'<br><span class=muted>Bill '+esc(x.date)+' · Paid '+rs(x.paid)+' · Balance '+rs(Math.max(x.total-x.paid,0))+'</span></span><b>'+rs(x.total)+'</b>'+rowBtns('purchases',x)+'</div>').join('')+'</div><div class=card><h3>Manufacturers</h3><p class=muted>If a name is wrong, tap Edit. Deleting will not remove old purchases.</p>'+m.map(x=>'<div class=row><span>'+esc(x.name)+'</span>'+rowBtns('manufacturers',x)+'</div>').join('')+'</div>'}
  if(view==='sell'){const models=Object.entries(d.stock);const todayIso=istToday();
   const last=LAST_BILL?'<div class=success><b>✓ Bill saved</b><div class=muted>'+esc(LAST_BILL.customer)+' · '+esc(LAST_BILL.model)+' · Total '+rs(LAST_BILL.total)+' · Received '+rs(LAST_BILL.received)+' · '+esc(LAST_BILL.payment_method||'Cash')+' · Balance '+rs(Math.max(LAST_BILL.total-LAST_BILL.received,0))+'</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><a target="_blank" href="'+waLink(LAST_BILL.phone,LAST_BILL.msg)+'"><button class=wabtn>💬 Send Bill on WhatsApp</button></a><button class=ghost data-action="lastBillAgain">Make Another Bill</button><button class=ghost data-action="lastBillDone">Done</button></div></div>':'';
   app.innerHTML='<div class=card><h2>'+t('makeBill')+'</h2>'+last
@@ -2636,6 +2683,7 @@ async function render(){menu();bottomNav();$('lang').value=LANG;const app=$('app
   +'<input placeholder="Search model…" data-input="filterStock">'
   +(entries.length?entries.map(([k,v])=>'<div class="row stockrow" data-m="'+esc(k)+'" data-action="sellModel"><span><b>'+esc(k)+'</b>'+(v<=2?'<br><span class=muted>'+t('lowStock')+'</span>':'')+'<br><span class=muted>'+t('stockValue')+' '+rs(valMap[k])+'</span></span><span>'+qtyBadge(v)+' <b style="color:var(--teal)">'+t('makeBill')+' →</b></span></div>').join(''):'<p class=muted>No stock yet. Tap '+t('stockIn')+' to add your first model.</p>')
   +'<button style="margin-top:14px" data-action="go" data-arg="buy">'+t('stockIn')+'</button></div>'
+  +'<div class=card><h3>Stock In entries — Edit size / qty</h3><p class=muted>Galat size likha gaya tha to yahan Edit karke sahi size kar do, dono size ek stock me merge ho jayenge.</p>'+((d.stock_ins||[]).map(x=>'<div class=row><span><b>'+esc(x.model)+'</b> ×'+x.qty+'<br><span class=muted>'+esc(x.manufacturer)+' · Bill '+esc(x.date)+' · '+rs(x.total)+'</span></span>'+rowBtns('purchases',x)+'</div>').join('')||'<p class=muted>No Stock In entry yet.</p>')+'</div>'
   +'<div class=card><h3>Stock correction</h3><p class=muted>Enter opening stock, customer return, manufacturer return, damage or count correction here. Stock, cost and profit adjust automatically (weighted-average cost).</p>'
   +'<select id=ltype><option value="opening">Opening stock (old stock)</option><option value="sales_return">Customer return (goods came back)</option><option value="purchase_return">Manufacturer return (goods sent back)</option><option value="damage">Damage / write-off</option><option value="adjustment">Adjustment (+ more / − less)</option></select>'
   +'<input id=lmodel placeholder="Model"><input id=lqty type=number inputmode=decimal placeholder="Qty (use + or − for adjustment)"><input id=lcost type=number inputmode=decimal placeholder="Per-unit cost ₹ (required for opening, optional otherwise)"><input id=lamount type=number inputmode=decimal placeholder="Return amount without GST ₹ (required for customer return)"><input id=ldate type=date><input id=lnote placeholder="Note (optional)"><button data-action="saveLedger">Save Stock Entry</button></div>'
@@ -2871,11 +2919,11 @@ async function delRow(kind,id){if(!confirm('Delete for sure? Stock and accounts 
 async function editRow(kind,id){let x=(window._rows[kind]||[]).find(r=>r.id===id);if(kind==='manufacturers'){x=(MC||[]).find(r=>r.id===id);if(!x)return;const name=prompt('Manufacturer name',x.name);if(!name)return;await api('/api/manufacturers/'+id,'PUT',{name,phone:x.phone||'',gstin:x.gstin||''});DC=null;MC=null;render();return}
  if(!x)return;EDIT={kind,id};view=kind==='purchases'?'buy':kind==='sales'?'sell':'expense';await render();
  const set=(i,v)=>{const e=$(i);if(e&&v!==undefined)e.value=v};
- if(kind==='purchases'){const sel=$('mfr');if(sel&&x.manufacturer&&![...sel.options].some(o=>o.value===x.manufacturer)){const o=document.createElement('option');o.textContent=x.manufacturer;sel.appendChild(o)}set('mfr',x.manufacturer);set('paid',x.paid);set('paymethod',payModeJs(x.payment_method)==='Not recorded'||payModeJs(x.payment_method)==='Credit/Udhaar'?'Cash':payModeJs(x.payment_method));set('paydate',istToday());set('pgstin',x.party_gstin);if($('inter'))$('inter').checked=x.igst>0}
+ if(kind==='purchases'){const sel=$('mfr');if(sel&&x.manufacturer&&![...sel.options].some(o=>o.value===x.manufacturer)){const o=document.createElement('option');o.textContent=x.manufacturer;sel.appendChild(o)}set('mfr',x.manufacturer);set('paid',x.paid);set('ratepc',x.qty>0?Math.round(x.taxable/x.qty*100)/100:'');set('paymethod',payModeJs(x.payment_method)==='Not recorded'||payModeJs(x.payment_method)==='Credit/Udhaar'?'Cash':payModeJs(x.payment_method));set('paydate',istToday());set('pgstin',x.party_gstin);if($('inter'))$('inter').checked=x.igst>0}
  if(kind==='sales'){set('cust',x.customer);set('phone',x.phone);set('totalamt',x.total);set('received',x.received);set('pm',payModeJs(x.payment_method)==='Not recorded'?'Cash':payModeJs(x.payment_method));payModeChange();set('pgstin',x.party_gstin);if($('inter'))$('inter').checked=x.igst>0;const md=document.querySelector('details.more');if(md)md.open=true}
  if(kind==='expenses'){const cs=$('cat');if(cs&&x.category&&![...cs.options].some(o=>o.value===x.category)){const o=document.createElement('option');o.textContent=x.category;cs.appendChild(o)}set('cat',x.category);set('amt',x.amount);set('pm',['Cash','UPI','Bank','Credit Card'].includes(x.payment_method)?x.payment_method:'Cash');set('note',x.note)}
  set('model',x.model);pickModel(x.model||'');set('qty',x.qty);if(kind!=='sales')set('taxable',x.taxable);set('rate',x.gst_rate);set('hsn',x.hsn);set('billno',x.bill_no);set('date',x.date);if(kind==='sales')liveCalc();
- alert('Details are in the form. Fix and tap Save.')}
+ window.scrollTo(0,0);alert('Details are in the form. Size/qty/rate fix karke Save dabao.')}
 function checkPayConfig(){api('/api/payment-config').then(c=>{const n=$('payNote');if(!n)return;if(c.razorpay_enabled){document.querySelectorAll('.payOnlineBtn').forEach(b=>b.style.display='');n.textContent='Pay securely online by UPI/card/netbanking (Razorpay). Plan starts only after our server verifies the payment. If payment fails or you cancel, your current plan keeps running. UPI UTR option is also below each plan.'}else n.textContent='Online payment is being connected. Pay by UPI and send the UTR below for now — NM Enterprises approves usually within 24 hours.'}).catch(()=>{const n=$('payNote');if(n)n.textContent='Pay by UPI and send the UTR below.'})}
 async function payOnline(plan,cycle,btn){if(btn.disabled)return;btn.disabled=true;const msg=$('payMsg');
  try{if(typeof Razorpay==='undefined')await new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://checkout.razorpay.com/v1/checkout.js';sc.onload=res;sc.onerror=rej;document.head.appendChild(sc)});
@@ -2891,7 +2939,7 @@ async function payOnline(plan,cycle,btn){if(btn.disabled)return;btn.disabled=tru
  rzp.open()}catch(e){if(msg)msg.textContent=e.message;btn.disabled=false}}
 async function requestPlan(plan,cycle){return once('planreq',async()=>{const utr=prompt('Pay by UPI first, then enter the transaction ID (UTR). UTR is required — one payment activates one plan.');if(utr===null)return;try{const d=await api('/api/plan/request','POST',{plan,cycle,utr});alert(d.message)}catch(e){alert(e.message)}})}
 async function sendSupport(){return once('support',async()=>{const m=$('supmsg').value.trim();if(!m){alert('Write the message first');return}try{await api('/api/support','POST',{message:m});window._sup=null;alert('Sent. The NM team will reply here.');render()}catch(e){alert(e.message)}})}
-async function saveBuy(){return once('buy',async()=>{const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,payment_date:$('paydate')?$('paydate').value:'',payment_method:$('paymethod')?$('paymethod').value:'Cash',payment_note:$('paynote')?$('paynote').value:'',hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}})}
+async function saveBuy(){return once('buy',async()=>{const mfr=$('mfr').value==='__new'?$('mfrname').value:$('mfr').value;if(!$('model').value.trim()){alert('Write the model first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0');return}try{DC=null;MC=null;await api(EDIT&&EDIT.kind==='purchases'?'/api/purchases/'+EDIT.id:'/api/purchases',EDIT&&EDIT.kind==='purchases'?'PUT':'POST',{manufacturer:mfr,model:$('model').value,qty:$('qty').value,rate_per_piece:$('ratepc')?$('ratepc').value:'',taxable:$('taxable').value,gst_rate:$('rate').value,inter_state:$('inter').checked,paid:$('paid').value,payment_date:$('paydate')?$('paydate').value:'',payment_method:$('paymethod')?$('paymethod').value:'Cash',payment_note:$('paynote')?$('paynote').value:'',hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}})}
 async function saveSell(){return once('sell',async()=>{const cust=$('cust').value.trim(),model=$('model').value.trim(),total=parseFloat($('totalamt').value)||0,payMode=$('pm').value,rec=payMode==='Credit/Udhaar'?0:(parseFloat($('received').value)||0),rate=parseFloat($('rate').value)||0;if(!cust){alert('Write the customer name first');return}if(!model){alert('Choose the model first');return}if(total<=0){alert('Enter the total amount first');return}if(!(parseFloat($('qty').value)>0)){alert('Enter quantity more than 0 (in More details)');return}const taxable=rate>0?Math.round(total/(1+rate/100)*100)/100:total;const phone=$('phone').value.trim();try{await api(EDIT&&EDIT.kind==='sales'?'/api/sales/'+EDIT.id:'/api/sales',EDIT&&EDIT.kind==='sales'?'PUT':'POST',{customer:cust,phone,model,qty:$('qty').value||1,total_amount:total,taxable,gst_rate:rate,inter_state:$('inter').checked,received:rec,payment_method:payMode,hsn:$('hsn').value,bill_no:$('billno').value,party_gstin:$('pgstin').value,date:$('date').value,bill_photo:await photo($('photo'))});EDIT=null;DC=null;LAST_BILL={customer:cust,model,total,received:rec,payment_method:payMode,phone,msg:'Namaste '+cust+', your bill from '+((U&&U.firm_name)||'NM Enterprises')+': '+model+' — Total '+rs(total)+', Received '+rs(rec)+' ('+payMode+'), Balance '+rs(Math.max(total-rec,0))+'. Thank you!'};render();window.scrollTo(0,0)}catch(e){alert(e.message)}})}
 async function saveExp(){return once('exp',async()=>{try{DC=null;await api(EDIT&&EDIT.kind==='expenses'?'/api/expenses/'+EDIT.id:'/api/expenses',EDIT&&EDIT.kind==='expenses'?'PUT':'POST',{category:$('cat').value,amount:$('amt').value,payment_method:$('pm').value,note:$('note').value,date:$('date').value,slip_photo:await photo($('photo'))});EDIT=null;go('home')}catch(e){alert(e.message)}})}
 async function viewPhoto(k,id){try{const d=await api('/api/bill-photo?type='+k+'&id='+id);$('ph').innerHTML='<img class="billPhoto" alt="Bill photo" src="'+esc(d.photo)+'">'}catch(e){alert(e.message)}}
